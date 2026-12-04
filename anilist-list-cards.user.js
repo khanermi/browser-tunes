@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AniList List Cards
 // @namespace    local
-// @version      1.9
-// @description  Список аниме/манги AniList, вид карточками: обложка чистая, название, прогресс и оценка — под ней, а не плашкой поверх картинки; обложка — ссылка на тайтл, клик по названию открывает редактор записи (как «…»); смайлики оценки — зелёный/жёлтый/красный; «+» серии прямо в счётчике, сохранение через 3 с без кликов.
+// @version      1.10
+// @description  Список аниме/манги AniList, вид карточками: обложка чистая, название, прогресс и оценка — под ней, а не плашкой поверх картинки; обложка — ссылка на тайтл, клик по названию открывает редактор записи (как «…»); смайлики оценки — зелёный/жёлтый/красный; значок пересмотров с числом — в строке прогресса; «+» серии прямо в счётчике, сохранение через 3 с без кликов.
 // @match        *://anilist.co/*
 // @run-at       document-start
 // @grant        none
@@ -40,14 +40,14 @@
     html body .medialist.cards .entry-card {
       height: auto;
       display: grid;
-      grid-template-columns: 1fr auto;
+      grid-template-columns: auto 1fr auto; /* прогресс | пересмотры | оценка */
       grid-template-rows: auto auto auto;
       align-items: center;
       box-shadow: none;
     }
     html body .medialist.cards .entry-card > .cover {
       position: relative;
-      grid-area: 1 / 1 / 2 / 3;
+      grid-area: 1 / 1 / 2 / -1;
       height: auto;
       aspect-ratio: 150 / 210;
       box-shadow: rgba(49, 54, 68, 0.2) 0 2px 20px;
@@ -63,7 +63,7 @@
     }
     html body .medialist.cards .entry-card > .title {
       position: static;
-      grid-area: 2 / 1 / 3 / 3;
+      grid-area: 2 / 1 / 3 / -1;
       align-self: start;
       background: none !important; /* у сайта — полупрозрачный цвет обложки */
       border-radius: 0;
@@ -92,8 +92,33 @@
       justify-self: start;
     }
     html body .medialist.cards .entry-card > .score {
-      grid-area: 3 / 2;
+      grid-area: 3 / 3;
       justify-self: end;
+    }
+    /* Пересмотры (1.10). У сайта .repeat — span.hover-icon с иконкой ↻
+       (svg redo-alt) absolute от top обложки (left 28px, top 12px; с бейджем
+       anilist-cover-score — 38px), число только в тултипе по наведению.
+       Под обложкой иконка болталась поверх картинки — ставим её в строку
+       прогресса, между прогрессом и оценкой, а число рядом пишем сами из
+       entry.repeat (data-tm-repeat, см. syncRepeat). При repeat = 0 у сайта
+       тот же span, но пустой — места не занимает. */
+    html body .medialist.cards .entry-card > .repeat {
+      position: static;
+      grid-area: 3 / 2;
+      justify-self: start;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      margin: 0 0 0 10px;
+      padding: 4px 2px 0;
+      font-size: 12px;
+      font-weight: 500;
+      color: rgb(var(--color-text-light));
+      filter: none;
+      z-index: auto;
+    }
+    html body .medialist.cards .entry-card > .repeat[data-tm-repeat]::after {
+      content: attr(data-tm-repeat);
     }
     /* Оценка смайликами (формат POINT_3): у сайта все три — оранжевые, как
        прогресс. Красим по data-icon из Font Awesome цветами палитры сайта
@@ -226,7 +251,15 @@
       if (cover.firstElementChild !== a) cover.prepend(a);
       if (a.getAttribute('href') !== href) a.setAttribute('href', href);
       syncProgress(card);
+      syncRepeat(card);
     }
+  }
+
+  function syncRepeat(card) {
+    const r = card.querySelector(':scope > .repeat');
+    if (!r) return;
+    const n = card.__vue__?.entry?.repeat;
+    setAttr(r, 'data-tm-repeat', n > 0 && r.firstElementChild ? String(n) : null);
   }
 
   function plainClick(e) {
