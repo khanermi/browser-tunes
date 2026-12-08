@@ -913,6 +913,22 @@ dowód księgowy", а не "Faktura"), а не самостоятельная з
   108/108 бейджей = данным, после фильтра «an» 82/82 и после сброса снова
   108/108 (Vue переиспользует карточки). Из установленного Tampermonkey
   не проверено.
+- **1.2 (2026-12-08): AniList убрал `weightedScore` из Vuex** — в
+  `entities.media` на странице списка остались только `id, type, status,
+  format, isAdult, bannerImage, title, coverImage, startDate, episodes,
+  volumes, chapters, mediaListEntry` (у 0 из 397 тайтлов поля нет), бейджи
+  пропали все. Теперь `weightedScore` — только если вдруг есть, иначе
+  `averageScore` из публичного GraphQL `graphql.anilist.co` (CORS с
+  anilist.co открыт): `Page(perPage:50){media(id_in:$ids){id averageScore}}`,
+  id копятся 100 мс и уходят пачками по 50. Кэш —
+  `localStorage['tm-cover-score-cache']` = `{id: [score|null, savedAt]}`,
+  TTL 14 дней (просьба пользователя: рейтинг за 2 недели почти не сдвигается);
+  null = анонс без оценки или id без ответа — тоже кэшируется. Упавший
+  запрос (429/сеть) в localStorage не пишется, повтор через 60 с.
+  Проверено вставкой кода (с тестовыми классом и ключом): 108/114 бейджей
+  (без бейджа — 6 анонсов), 3 запроса на 114 id; после перезагрузки 108
+  бейджей и 0 запросов; запись, состаренная на 15 дней, перезапрошена одним
+  запросом. ~3 КБ кэша на 114 тайтлов.
 
 ### `anilist-list-cards.user.js`
 Сайт: `anilist.co`. Список аниме/манги в виде карточками

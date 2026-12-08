@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AniList Cover Score
 // @namespace    local
-// @version      1.1
+// @version      1.2
 // @description  Рейтинг тайтла (averageScore, %) бейджем поверх обложки в сетке карточек AniList (поиск/Browse) и в списке аниме/манги видом карточками — без наведения. Цвет как у смайлика в hover-попапе.
 // @match        *://anilist.co/*
 // @run-at       document-idle
@@ -72,6 +72,84 @@
     return `rgb(var(--color-${name}))`;
   }
 
+  // С 2026-12 AniList больше не кладёт weightedScore в entities.media на
+  // странице списка (там остались id/title/cover/format/…, у всех 397 тайтлов
+  // поля нет). Недостающие оценки добираем сами из публичного GraphQL
+  // (averageScore — то же число): пачками по 50 id. Кэш — в localStorage
+  // на 2 недели (рейтинг за это время сдвигается на 1–2%, не страшно):
+  // { id: [score|null, savedAt] }, null = у тайтла нет оценки (анонс).
+  // Упавший запрос в localStorage не пишется, только в память до повтора.
+  const CACHE_KEY = 'tm-cover-score-cache';
+  const CACHE_TTL = 14 * 24 * 3600 * 1000;
+  const scoreCache = new Map();
+  const stored = {};
+  try {
+    const now = Date.now();
+    for (const [id, [score, at]] of Object.entries(JSON.parse(localStorage.getItem(CACHE_KEY) || '{}'))) {
+      if (now - at < CACHE_TTL) {
+        stored[id] = [score, at];
+        scoreCache.set(+id, score);
+      }
+    }
+  } catch (e) {
+    console.warn('[AniList Cover Score] кэш сброшен', e);
+  }
+  function saveCache() {
+    try {
+      localStorage.setItem(CACHE_KEY, JSON.stringify(stored));
+    } catch (e) {
+      console.warn('[AniList Cover Score]', e);
+    }
+  }
+  const pending = new Set();
+  let flushTimer = null;
+
+  function requestScore(id) {
+    if (scoreCache.has(id) || pending.has(id)) return;
+    pending.add(id);
+    if (!flushTimer) flushTimer = setTimeout(flush, 100);
+  }
+
+  async function flush() {
+    flushTimer = null;
+    const ids = [...pending];
+    pending.clear();
+    for (let i = 0; i < ids.length; i += 50) {
+      const chunk = ids.slice(i, i + 50);
+      chunk.forEach((id) => scoreCache.set(id, null));
+      try {
+        const r = await fetch('https://graphql.anilist.co', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            query: 'query($ids:[Int]){Page(perPage:50){media(id_in:$ids){id averageScore}}}',
+            variables: { ids: chunk },
+          }),
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const j = await r.json();
+        const now = Date.now();
+        // id без ответа (тайтл удалён/скрыт) тоже кэшируем как null — иначе
+        // будем спрашивать его на каждой загрузке.
+        const got = new Map((j.data?.Page?.media || []).map((m) => [m.id, m.averageScore ?? null]));
+        for (const id of chunk) {
+          const score = got.get(id) ?? null;
+          scoreCache.set(id, score);
+          stored[id] = [score, now];
+        }
+        saveCache();
+      } catch (e) {
+        // Лимит API (429) или сеть: попробовать эти id ещё раз через минуту.
+        console.warn('[AniList Cover Score]', e);
+        setTimeout(() => {
+          chunk.forEach((id) => scoreCache.delete(id));
+          sync();
+        }, 60000);
+      }
+    }
+    sync();
+  }
+
   function sync() {
     for (const card of document.querySelectorAll('.media-card')) {
       const cover = card.querySelector(':scope > .cover');
@@ -85,7 +163,12 @@
       const cover = card.querySelector(':scope > .cover');
       if (!cover) continue;
       const vm = card.__vue__;
-      const score = vm?.$store?.state.entities?.media?.[vm.entry?.media]?.weightedScore;
+      const id = vm?.entry?.media;
+      let score = vm?.$store?.state.entities?.media?.[id]?.weightedScore;
+      if (score == null && id != null) {
+        requestScore(id);
+        score = scoreCache.get(id);
+      }
       if (score == null) setBadge(cover, '', '');
       else setBadge(cover, score + '%', scoreColor(score));
     }
