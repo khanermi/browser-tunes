@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AniList ↔ AJ
 // @namespace    local
-// @version      1.0
-// @description  Привязка тайтлов AJ (otakujoy.fun / animejoy.ru) к AniList. На AniList запоминает 10 последних действий: страница тайтла, попап редактора записи, кнопка «AJ». На странице тайтла AJ без привязки — панель «Какой это тайтл на AniList?» с последними действиями и кнопкой «Назначить» (каждая часть франшизы привязывается отдельно). С привязкой — кнопка AniList с прогрессом из списка (N/M) и «↻» — переназначить.
+// @version      1.1
+// @description  Привязка тайтлов AJ (otakujoy.fun / animejoy.ru) к AniList. На AniList запоминает 20 последних действий: страница тайтла, попап редактора записи, кнопка «AJ». На странице тайтла AJ без привязки — панель «Какой это тайтл на AniList?» с последними действиями (кроме уже привязанных к другим частям) и кнопкой «Назначить» (каждая часть франшизы привязывается отдельно). С привязкой — кнопка AniList с прогрессом из списка (N/M) и «↻» — переназначить. У привязанного тайтла кнопка «AJ» на AniList открывает его страницу на AJ, а не поиск.
 // @match        *://anilist.co/*
 // @match        *://otakujoy.fun/*
 // @match        *://animejoy.ru/*
@@ -24,12 +24,21 @@
   //   recent: [{id, kind, t}] — свежие первыми, без повторов id, до RECENT_MAX
   //   map:    {<news_id AJ>: {id, t}} — привязка части AJ к тайтлу AniList
   //   user:   ник на AniList (из шапки сайта) — для прогресса из списка
-  const RECENT_MAX = 10;
+  // С запасом: уже привязанные тайтлы панель пропускает, а показать надо 5.
+  const RECENT_MAX = 20;
   const RECENT_SHOWN = 5;
   const GQL = 'https://graphql.anilist.co';
 
   const getRecent = () => GM_getValue('recent', []);
   const getMap = () => GM_getValue('map', {});
+
+  // news_id части AJ, привязанной к тайтлу AniList (если частей несколько —
+  // привязанная последней).
+  function linkedNews(id) {
+    let best = null;
+    for (const [nid, v] of Object.entries(getMap())) if (v.id === id && (!best || v.t > best.t)) best = { nid, t: v.t };
+    return best && best.nid;
+  }
 
   // ==================== AniList: что открывал ====================
 
@@ -42,18 +51,40 @@
       GM_setValue('recent', list.slice(0, RECENT_MAX));
     }
 
-    // Клик по кнопке «AJ» из anilist-aj-button (ячейка в строке, кнопка на
-    // карточке, кнопка на странице тайтла) — все ведут на otakujoy.fun/#al=<id>.
-    document.addEventListener(
-      'click',
-      (e) => {
-        const a = e.target.closest && e.target.closest('a[href*="otakujoy.fun/#"]');
-        if (!a) return;
-        const al = new URLSearchParams(a.hash.slice(1)).get('al');
-        if (al) touch(al, 'aj');
-      },
-      true
-    );
+    // Кнопка «AJ» из anilist-aj-button (ячейка в строке, кнопка на карточке,
+    // кнопка на странице тайтла) ведёт на поиск otakujoy.fun/#al=<id>. Если
+    // тайтл уже привязан к части AJ — подменяем href на её страницу:
+    // /index.php?newsid=<id> — DLE отвечает 301 на /<раздел>/<id>-<slug>.html.
+    // Подмена — в момент взаимодействия (наведение, нажатие, клик, средняя
+    // кнопка, контекстное меню): anilist-aj-button возвращает свой href на
+    // каждой мутации DOM. id тайтла запоминаем в data-alj-al — в подменённом
+    // href его уже нет.
+    function ajLink(target) {
+      const a = target.closest && target.closest('a[href*="otakujoy.fun/#"], a[data-alj-al]');
+      if (!a) return null;
+      if (a.hash.includes('al=')) a.dataset.aljAl = new URLSearchParams(a.hash.slice(1)).get('al') || '';
+      const al = +a.dataset.aljAl;
+      if (!al) return null;
+      const nid = linkedNews(al);
+      if (nid) {
+        const url = a.origin + '/index.php?newsid=' + nid;
+        if (a.href !== url) a.href = url;
+        if (a.title !== 'Открыть в AJ') a.title = 'Открыть в AJ';
+      }
+      return al;
+    }
+    for (const type of ['mouseover', 'pointerdown', 'contextmenu']) document.addEventListener(type, (e) => ajLink(e.target), true);
+    for (const type of ['click', 'auxclick']) {
+      document.addEventListener(
+        type,
+        (e) => {
+          if (type === 'auxclick' && e.button !== 1) return;
+          const al = ajLink(e.target);
+          if (al) touch(al, 'aj');
+        },
+        true
+      );
+    }
 
     // Страница тайтла /anime/<id>/… (SPA — смотрим путь на каждой мутации) и
     // попап редактора записи .list-editor-wrap: id в его DOM нет, кроме имени
@@ -204,8 +235,11 @@
 
     // ---------- панель привязки ----------
     async function renderPanel() {
-      const recent = getRecent().slice(0, RECENT_SHOWN);
-      const link = getMap()[newsId];
+      const map = getMap();
+      const link = map[newsId];
+      // Тайтлы, уже привязанные к другим частям AJ, не предлагаем.
+      const taken = new Set(Object.entries(map).filter(([nid]) => nid !== newsId).map(([, v]) => v.id));
+      const recent = getRecent().filter((r) => !taken.has(r.id)).slice(0, RECENT_SHOWN);
       const head = el('div', { class: 'alj-head' });
       head.append(
         el('div', { class: 'alj-h', text: link ? 'Переназначить тайтл AniList' : 'Какой это тайтл на AniList?' }),
@@ -213,7 +247,7 @@
       );
       const list = el('div', { class: 'alj-list' });
       panel.textContent = '';
-      panel.append(head, el('div', { class: 'alj-sub', text: 'Последнее открытое на AniList' }), list);
+      panel.append(head, el('div', { class: 'alj-sub', text: 'Последнее открытое на AniList' + (taken.size ? ' · без привязанных' : '') }), list);
       if (!recent.length) {
         list.append(el('div', { class: 'alj-empty', text: 'Пусто. Открой тайтл на AniList (страницу, попап или кнопку AJ) — он появится здесь сам.' }));
         return;
