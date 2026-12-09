@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AniList ↔ AJ
 // @namespace    local
-// @version      1.2
-// @description  Привязка тайтлов AJ (otakujoy.fun / animejoy.ru) к AniList. На AniList запоминает 20 последних действий: страница тайтла, попап редактора записи, кнопка «AJ». На странице тайтла AJ без привязки — панель «Какой это тайтл на AniList?» с последними действиями (кроме уже привязанных к другим частям) и кнопкой «Назначить» (каждая часть франшизы привязывается отдельно). С привязкой — кнопка AniList с прогрессом из списка (N/M) и «↻» — переназначить. У привязанного тайтла кнопка «AJ» на AniList открывает его страницу на AJ, а не поиск. После входа в AniList (меню Tampermonkey) — «+» рядом с прогрессом отмечает следующую серию в списке AniList (сохранение через 3 с, как «+» в списке); прогресс AniList дублируется в отметки «просмотрено» на AJ.
+// @version      1.3
+// @description  Привязка тайтлов AJ (otakujoy.fun / animejoy.ru) к AniList. На AniList запоминает 20 последних действий: страница тайтла, попап редактора записи, кнопка «AJ». На странице тайтла AJ без привязки — панель «Какой это тайтл на AniList?» с последними действиями (кроме уже привязанных к другим частям) и кнопкой «Назначить» (каждая часть франшизы привязывается отдельно). С привязкой — кнопка AniList с прогрессом из списка (N/M) и «↻» — переназначить. У привязанного тайтла кнопка «AJ» на AniList открывает его страницу на AJ, а не поиск. После входа в AniList (меню Tampermonkey) — строка AniList над сеткой серий: «✓ Отметить N» ставит прогресс до играющей серии, «+1» — следующая (сохранение через 3 с, как «+» в списке); прогресс AniList дублируется в отметки «просмотрено» на AJ.
 // @match        *://anilist.co/*
 // @match        *://otakujoy.fun/*
 // @match        *://animejoy.ru/*
@@ -203,13 +203,19 @@
     // плеер, только если он на body (как в animejoy-title-ui).
     for (const node of [chip, panel]) node.addEventListener('mousedown', (e) => e.target.closest('button') && e.preventDefault());
 
-    // Кнопка — в строке названия animejoy-title-ui (.ojx-titlerow). Если
-    // включён «Обычный вид» (#ojx нет) — плавающая слева внизу.
+    // Строка AniList — в шапке панели серий animejoy-title-ui (.ojx-ehead,
+    // под «Серии · N · ▶ серия», прямо над сеткой — отметка рядом с плитками,
+    // 1.3: пользователь не хотел её в строке названия). Нет шапки серий
+    // (фильм) — в строке названия; «Обычный вид» (#ojx нет) — плавает слева внизу.
+    function chipHost() {
+      return document.querySelector('#ojx .ojx-ehead') || document.querySelector('#ojx .ojx-titlerow');
+    }
     function placeChip() {
-      const row = document.querySelector('#ojx .ojx-titlerow');
-      if (row) {
-        if (chip.parentNode !== row) row.append(chip);
+      const host = chipHost();
+      if (host) {
+        if (chip.parentNode !== host) host.append(chip);
         chip.classList.remove('alj-float');
+        chip.classList.toggle('alj-inhead', host.classList.contains('ojx-ehead'));
       } else if (!chip.isConnected) {
         chip.classList.add('alj-float');
         document.body.append(chip);
@@ -248,7 +254,7 @@
     const metaOf = (x) =>
       [FORMAT[x.format] || x.format, x.seasonYear || x.startDate?.year, x.episodes && x.episodes + ' эп.'].filter(Boolean).join(' · ');
 
-    // ---------- кнопка в строке названия ----------
+    // ---------- строка AniList (над сеткой серий) ----------
     // Состояние привязанного тайтла: entry — запись в списке (undefined — не
     // знаем, null — нет в списке), pending — прогресс, накликанный «+» и ещё
     // не отправленный.
@@ -262,14 +268,14 @@
     let drain = 0;
     let linkA = null;
     let progEl = null;
-    let plusBtn = null;
+    let actBtn = null;
 
     let renderSeq = 0;
     async function renderChip() {
       const seq = ++renderSeq;
       const link = getMap()[newsId];
       chip.textContent = '';
-      linkA = progEl = plusBtn = null;
+      linkA = progEl = actBtn = null;
       if (!link) {
         linkedId = 0;
         chip.append(button('alj-btn alj-ask', 'AniList?', 'Привязать к тайтлу AniList', () => openPanel()));
@@ -292,10 +298,10 @@
       linkA.append(el('b', { text: 'AniList' }));
       progEl = el('span', { class: 'alj-prog' });
       linkA.append(progEl);
-      plusBtn = getToken()
-        ? button('alj-btn alj-plus', '+', 'Отметить следующую серию просмотренной (AniList)', plusOne)
-        : button('alj-btn alj-plus alj-login', '+', 'Войти в AniList, чтобы отмечать серии отсюда', login);
-      chip.append(linkA, plusBtn, button('alj-btn alj-re', '↻', 'Переназначить тайтл AniList', () => openPanel()));
+      actBtn = getToken()
+        ? button('alj-btn alj-act', '', '', act)
+        : button('alj-btn alj-act alj-login', 'Войти', 'Войти в AniList, чтобы отмечать серии отсюда', login);
+      chip.append(linkA, actBtn, button('alj-btn alj-re', '↻', 'Переназначить тайтл AniList', () => openPanel()));
       placeChip();
       showProgress();
       // Пока «+» копит клики или идёт сохранение — свежий ответ не нужен.
@@ -314,31 +320,57 @@
       }
     }
 
-    function showProgress(error) {
-      if (!progEl) return;
-      const shown = pending ?? (entry && entry.progress);
-      if (pending != null) progEl.textContent = pending + '/' + (total || '?');
-      else if (entry === undefined) progEl.textContent = '';
-      else if (!entry) progEl.textContent = 'не в списке';
-      else {
-        const st = STATUS[entry.status] || '';
-        progEl.textContent = entry.progress + '/' + (total || '?') + (st ? ' · ' + st : '');
-      }
-      chip.classList.toggle('alj-pending', pending != null);
-      chip.classList.toggle('alj-err', !!error);
-      linkA.classList.toggle('alj-done', pending == null && !!entry && entry.status === 'COMPLETED');
-      if (error) linkA.title = 'Не сохранилось: ' + error;
-      // Как у AniList: у Completed «+» нет, выше числа серий не прибавляем.
-      if (plusBtn && getToken()) plusBtn.hidden = (pending == null && entry && entry.status === 'COMPLETED') || (total > 0 && shown >= total);
+    // textContent/title — только если изменились: showProgress зовётся и из
+    // MutationObserver на body, запись того же текста — снова мутация (цикл).
+    const setText = (node, t) => node.textContent !== t && (node.textContent = t);
+    const setTitle = (node, t) => node.title !== t && (node.title = t);
+
+    // Что сделает кнопка сейчас: { to, label, title } или null (скрыть).
+    // Играющая серия (▶) дальше прогресса — «✓ Отметить N» ставит прогресс N
+    // одним кликом; иначе (уже отмечена, номер неизвестен — Kodik/Alloha
+    // листают серии внутри плеера) — «+1» к прогрессу, клики копятся.
+    function nextAction() {
+      if (entry === undefined) return null; // ещё не знаем, с какого числа
+      if (pending == null && entry && entry.status === 'COMPLETED') return null; // как у AniList
+      const p = pending ?? (entry ? entry.progress : 0);
+      const cur = currentEp();
+      if (cur > p && (!total || cur <= total))
+        return { to: cur, label: '✓ Отметить ' + cur, title: 'Отметить на AniList просмотренными серии до ' + cur + '-й (сейчас ' + p + ')' };
+      if (total && p >= total) return null;
+      return { to: p + 1, label: '+1', title: 'Отметить на AniList ещё одну серию: ' + (p + 1) + '-ю' };
     }
 
-    // «+» — как «+» в списке AniList (anilist-list-cards 1.6): клики копятся,
+    function showProgress(error) {
+      if (!progEl) return;
+      if (pending != null) setText(progEl, pending + '/' + (total || '?'));
+      else if (entry === undefined) setText(progEl, '');
+      else if (!entry) setText(progEl, 'не в списке');
+      else {
+        const st = STATUS[entry.status] || '';
+        setText(progEl, entry.progress + '/' + (total || '?') + (st ? ' · ' + st : ''));
+      }
+      chip.classList.toggle('alj-pending', pending != null);
+      if (error !== undefined) chip.classList.toggle('alj-err', !!error);
+      linkA.classList.toggle('alj-done', pending == null && !!entry && entry.status === 'COMPLETED');
+      if (error) setTitle(linkA, 'Не сохранилось: ' + error);
+      if (actBtn && getToken()) {
+        const a = nextAction();
+        actBtn.hidden = !a;
+        if (a) {
+          setText(actBtn, a.label);
+          setTitle(actBtn, a.title);
+          actBtn.setAttribute('aria-label', a.title);
+          actBtn.classList.toggle('alj-mark', a.label !== '+1');
+        }
+      }
+    }
+
+    // Клики копятся (как «+» в списке AniList и в anilist-list-cards 1.6):
     // через SAVE_DELAY без кликов уходит одно сохранение с итоговым числом.
-    function plusOne() {
-      if (!linkedId || entry === undefined) return; // ещё не знаем, с какого числа
-      const base = pending ?? (entry ? entry.progress : 0);
-      if (total && base >= total) return;
-      pending = base + 1;
+    function act() {
+      const a = linkedId && nextAction();
+      if (!a) return;
+      pending = a.to;
       chip.dataset.drain = drain++ % 2 ? 'a' : 'b'; // смена имени анимации — перезапуск полоски
       showProgress();
       clearTimeout(saveTimer);
@@ -393,43 +425,57 @@
     // Если серии части пронумерованы сквозь сезоны (13–24 при 12 эп. на
     // AniList) — сдвиг на (первый номер − 1); у онгоингов без числа серий
     // (Ван-Пис 1101+) номера абсолютные, как и прогресс AniList.
-    let markedUpTo = 0;
-    function markWatched(n) {
-      markedUpTo = n || 0;
-      if (!markedUpTo) return;
+    // Серии «N серия» плейлиста этой части: [[номер по AniList, li, кружок]].
+    function ajEpisodes() {
+      const out = [];
       for (const box of document.querySelectorAll('.playlists-ajax')) {
         if (String(box.dataset.news_id) !== newsId) continue;
-        const xf = box.dataset.xfname;
         const eps = [];
         for (const li of box.querySelectorAll('.playlists-videos li')) {
           const m = /^(\d+)\s*серия$/i.exec(li.textContent.trim());
-          const view = li.querySelector('.playlists-view');
-          if (m && view && li.dataset.file) eps.push([+m[1], li, view]);
+          if (m && li.dataset.file) eps.push([+m[1], li, li.querySelector('.playlists-view'), box.dataset.xfname]);
         }
         if (!eps.length) continue;
         const nums = eps.map((x) => x[0]);
         const min = Math.min(...nums);
         const offset = total && min > 1 && Math.max(...nums) > total ? min - 1 : 0;
-        for (const [num, li, view] of eps) {
-          if (num - offset > markedUpTo) continue;
-          const key = 'playlists-' + newsId + '-' + xf + '-' + li.dataset.file;
-          if (localStorage.getItem(key) === null) localStorage.setItem(key, '1');
-          view.classList.add('watched');
-        }
+        for (const x of eps) out.push([x[0] - offset, x[1], x[2], x[3]]);
+      }
+      return out;
+    }
+    // Номер играющей серии (li.active сайта среди серий выбранного плеера), 0 —
+    // не «N серия» (спэшл, «~» Kodik) или ещё не выбрана.
+    function currentEp() {
+      const a = ajEpisodes().find(([, li]) => li.classList.contains('active') && (li.classList.contains('visible') || li.hasAttribute('data-ojx-show')));
+      return a ? a[0] : 0;
+    }
+
+    let markedUpTo = 0;
+    function markWatched(n) {
+      markedUpTo = n || 0;
+      if (!markedUpTo) return;
+      for (const [num, li, view, xf] of ajEpisodes()) {
+        if (!view || num > markedUpTo) continue;
+        const key = 'playlists-' + newsId + '-' + xf + '-' + li.dataset.file;
+        if (localStorage.getItem(key) === null) localStorage.setItem(key, '1');
+        view.classList.add('watched');
       }
     }
     // Плейлист приходит аяксом и может появиться позже ответа AniList.
     // Проход — только когда число кружков изменилось (на смену серии сайт
     // пересоздаёт iframe — это тоже мутация, но кружки те же).
+    // Смена серии (клик, Ctrl+←/→) — сайт пересоздаёт iframe: заодно
+    // пересчитываем кнопку под новую ▶ серию.
     let markScheduled = false;
     let viewCount = -1;
     new MutationObserver(() => {
-      if (!markedUpTo || markScheduled) return;
+      if (markScheduled) return;
       markScheduled = true;
       requestAnimationFrame(() => {
         markScheduled = false;
+        showProgress();
         const n = document.querySelectorAll('.playlists-view').length;
-        if (n !== viewCount) {
+        if (markedUpTo && n !== viewCount) {
           viewCount = n;
           markWatched(markedUpTo);
         }
@@ -527,7 +573,8 @@
     // animejoy-title-ui собирает #ojx на document-start, но на случай гонки —
     // перекладываем кнопку, когда строка названия появится.
     const mo = new MutationObserver(() => {
-      if (document.querySelector('#ojx .ojx-titlerow') && chip.parentNode?.classList?.contains('ojx-titlerow') !== true) placeChip();
+      const host = chipHost();
+      if (host && chip.parentNode !== host) placeChip();
     });
     mo.observe(document.body, { childList: true });
     setTimeout(() => mo.disconnect(), 10000);
@@ -587,9 +634,13 @@
 .alj-prog:empty { display: none; }
 .alj-al.alj-done .alj-prog { color: #3fcf8e; }
 .alj-re { width: 26px; padding: 0; justify-content: center; color: var(--mu); }
-.alj-plus { width: 26px; padding: 0; justify-content: center; color: var(--al); font-size: 17px; font-weight: 500; }
-.alj-plus[hidden] { display: none; }
-.alj-login { color: var(--fa); border-style: dashed; }
+.alj-chip.alj-inhead { display: flex; width: 100%; margin-top: 8px; }
+.alj-inhead .alj-act { margin-left: auto; }
+.alj-act { color: var(--al); }
+.alj-act[hidden] { display: none; }
+.alj-act.alj-mark { background: var(--ac); border-color: var(--ac); color: #fff; }
+.alj-act.alj-mark:hover { background: #7350ff; }
+.alj-login { color: var(--fa); border-style: dashed; font-weight: 500; }
 .alj-pending .alj-al { position: relative; overflow: hidden; }
 .alj-pending .alj-prog { color: #fff; }
 .alj-pending .alj-al::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--al); transform-origin: left; animation: alj-drain-a 3s linear forwards; }
