@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AniList ↔ AJ
 // @namespace    local
-// @version      1.1
-// @description  Привязка тайтлов AJ (otakujoy.fun / animejoy.ru) к AniList. На AniList запоминает 20 последних действий: страница тайтла, попап редактора записи, кнопка «AJ». На странице тайтла AJ без привязки — панель «Какой это тайтл на AniList?» с последними действиями (кроме уже привязанных к другим частям) и кнопкой «Назначить» (каждая часть франшизы привязывается отдельно). С привязкой — кнопка AniList с прогрессом из списка (N/M) и «↻» — переназначить. У привязанного тайтла кнопка «AJ» на AniList открывает его страницу на AJ, а не поиск.
+// @version      1.2
+// @description  Привязка тайтлов AJ (otakujoy.fun / animejoy.ru) к AniList. На AniList запоминает 20 последних действий: страница тайтла, попап редактора записи, кнопка «AJ». На странице тайтла AJ без привязки — панель «Какой это тайтл на AniList?» с последними действиями (кроме уже привязанных к другим частям) и кнопкой «Назначить» (каждая часть франшизы привязывается отдельно). С привязкой — кнопка AniList с прогрессом из списка (N/M) и «↻» — переназначить. У привязанного тайтла кнопка «AJ» на AniList открывает его страницу на AJ, а не поиск. После входа в AniList (меню Tampermonkey) — «+» рядом с прогрессом отмечает следующую серию в списке AniList (сохранение через 3 с, как «+» в списке); прогресс AniList дублируется в отметки «просмотрено» на AJ.
 // @match        *://anilist.co/*
 // @match        *://otakujoy.fun/*
 // @match        *://animejoy.ru/*
@@ -10,6 +10,8 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_addValueChangeListener
+// @grant        GM_registerMenuCommand
+// @grant        GM_openInTab
 // @updateURL    https://raw.githubusercontent.com/khanermi/browser-tunes/main/anilist-aj-link.user.js
 // @downloadURL  https://raw.githubusercontent.com/khanermi/browser-tunes/main/anilist-aj-link.user.js
 // ==/UserScript==
@@ -31,6 +33,62 @@
 
   const getRecent = () => GM_getValue('recent', []);
   const getMap = () => GM_getValue('map', {});
+
+  // ---------- вход в AniList: OAuth implicit grant (1.2) ----------
+  // Клиент API пользователь создал сам (AniList → Settings → Developer),
+  // Redirect URL — https://anilist.co/api/v2/oauth/pin. Client ID не секрет.
+  // Токен (JWT, год) приходит в hash страницы pin:
+  // #access_token=…&token_type=Bearer&expires_in=31536000 — сайт сам кладёт
+  // его в textarea (сверено 2026-12-09). Если клиент уже одобрен, authorize
+  // сразу редиректит на pin, без кнопки Approve. Подробно — anilist-aj-link-auth.md.
+  //   token / tokenExp — в GM, общие для обоих сайтов.
+  const CLIENT_ID = 59570;
+  const AUTH_URL = 'https://anilist.co/api/v2/oauth/authorize?client_id=' + CLIENT_ID + '&response_type=token';
+  function getToken() {
+    const t = GM_getValue('token', '');
+    return t && GM_getValue('tokenExp', 0) > Date.now() ? t : '';
+  }
+  const login = () => GM_openInTab(AUTH_URL, { active: true, insert: true });
+  function logout() {
+    GM_setValue('token', '');
+    GM_setValue('tokenExp', 0);
+  }
+  GM_registerMenuCommand('Войти в AniList (отмечать серии)', login);
+  GM_registerMenuCommand('Выйти из AniList (забыть токен)', logout);
+
+  // auth = true — с токеном, если он есть. Токен отклонён (отозван в
+  // Settings → Apps, истёк) — забываем, кнопки вернутся к «войти».
+  async function gql(query, variables, auth) {
+    const headers = { 'Content-Type': 'application/json', Accept: 'application/json' };
+    const token = auth ? getToken() : '';
+    if (token) headers.Authorization = 'Bearer ' + token;
+    const r = await fetch(GQL, { method: 'POST', headers, body: JSON.stringify({ query, variables }) });
+    const j = await r.json();
+    if (token && (r.status === 401 || (j.errors || []).some((e) => /invalid token|unauthori[sz]ed/i.test(e.message || '')))) logout();
+    return j;
+  }
+
+  // Страница pin: забираем токен, только если он выдан нашему клиенту (aud в
+  // JWT), и убираем его из адреса (история вкладки).
+  function capturePin() {
+    const p = new URLSearchParams(location.hash.slice(1));
+    const token = p.get('access_token');
+    if (!token) return;
+    let aud = '';
+    try {
+      const b64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
+      aud = String(JSON.parse(atob(b64)).aud);
+    } catch (e) {
+      /* не JWT — не наш */
+    }
+    if (aud !== String(CLIENT_ID)) return;
+    GM_setValue('token', token);
+    GM_setValue('tokenExp', Date.now() + (+p.get('expires_in') || 31536000) * 1000);
+    history.replaceState(null, '', location.pathname);
+    const note = el('div', { text: 'AniList ↔ AJ: вход выполнен, токен сохранён в Tampermonkey. Вкладку можно закрыть.' });
+    note.style.cssText = 'margin:16px auto;max-width:520px;padding:10px 14px;border-radius:8px;background:#1c202b;color:#e8eaf0;font:600 14px/1.4 system-ui,sans-serif;text-align:center';
+    document.body.prepend(note);
+  }
 
   // news_id части AJ, привязанной к тайтлу AniList (если частей несколько —
   // привязанная последней).
@@ -159,14 +217,6 @@
     }
 
     const media = new Map(); // id → данные AniList (кэш на страницу)
-    async function gql(query, variables) {
-      const r = await fetch(GQL, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({ query, variables }),
-      });
-      return r.json();
-    }
     async function loadMedia(ids) {
       const need = ids.filter((id) => !media.has(id));
       if (!need.length) return;
@@ -176,9 +226,15 @@
       );
       for (const x of j.data?.Page?.media || []) media.set(x.id, x);
     }
-    // Прогресс из списка пользователя (список публичный — без токена). Тайтла
-    // нет в списке → errors 404, entry = null.
+    // Прогресс из списка пользователя. С токеном — своя запись через
+    // Media.mediaListEntry (видно и приватный список; нет в списке → null).
+    // Без токена — публичный MediaList по нику: тайтла нет в списке → errors
+    // 404, entry = null.
     async function loadProgress(id) {
+      if (getToken()) {
+        const j = await gql('query($id:Int){Media(id:$id){mediaListEntry{progress status repeat}}}', { id }, true);
+        if (j.data?.Media) return j.data.Media.mediaListEntry || null;
+      }
       const user = GM_getValue('user', '');
       if (!user) return undefined;
       const j = await gql('query($u:String,$id:Int){MediaList(userName:$u,mediaId:$id){progress status}}', { u: user, id });
@@ -193,45 +249,192 @@
       [FORMAT[x.format] || x.format, x.seasonYear || x.startDate?.year, x.episodes && x.episodes + ' эп.'].filter(Boolean).join(' · ');
 
     // ---------- кнопка в строке названия ----------
+    // Состояние привязанного тайтла: entry — запись в списке (undefined — не
+    // знаем, null — нет в списке), pending — прогресс, накликанный «+» и ещё
+    // не отправленный.
+    const SAVE_DELAY = 3000;
+    let linkedId = 0;
+    let entry;
+    let total = 0;
+    let pending = null;
+    let saving = false;
+    let saveTimer = 0;
+    let drain = 0;
+    let linkA = null;
+    let progEl = null;
+    let plusBtn = null;
+
     let renderSeq = 0;
     async function renderChip() {
       const seq = ++renderSeq;
       const link = getMap()[newsId];
       chip.textContent = '';
+      linkA = progEl = plusBtn = null;
       if (!link) {
+        linkedId = 0;
         chip.append(button('alj-btn alj-ask', 'AniList?', 'Привязать к тайтлу AniList', () => openPanel()));
         placeChip();
         return;
       }
-      const a = el('a', {
+      if (link.id !== linkedId) {
+        linkedId = link.id;
+        entry = undefined;
+        total = 0;
+        pending = null;
+      }
+      linkA = el('a', {
         class: 'alj-btn alj-al',
         href: 'https://anilist.co/anime/' + link.id + '/',
         target: '_blank',
         rel: 'noopener',
         title: 'Открыть на AniList',
       });
-      a.append(el('b', { text: 'AniList' }));
-      const prog = el('span', { class: 'alj-prog' });
-      a.append(prog);
-      chip.append(a, button('alj-btn alj-re', '↻', 'Переназначить тайтл AniList', () => openPanel()));
+      linkA.append(el('b', { text: 'AniList' }));
+      progEl = el('span', { class: 'alj-prog' });
+      linkA.append(progEl);
+      plusBtn = getToken()
+        ? button('alj-btn alj-plus', '+', 'Отметить следующую серию просмотренной (AniList)', plusOne)
+        : button('alj-btn alj-plus alj-login', '+', 'Войти в AniList, чтобы отмечать серии отсюда', login);
+      chip.append(linkA, plusBtn, button('alj-btn alj-re', '↻', 'Переназначить тайтл AniList', () => openPanel()));
       placeChip();
+      showProgress();
+      // Пока «+» копит клики или идёт сохранение — свежий ответ не нужен.
+      if (pending != null || saving) return;
       try {
-        const [, entry] = await Promise.all([loadMedia([link.id]), loadProgress(link.id)]);
-        if (seq !== renderSeq) return;
+        const [, e] = await Promise.all([loadMedia([link.id]), loadProgress(link.id)]);
+        if (seq !== renderSeq || pending != null || saving) return;
         const x = media.get(link.id);
-        if (x) a.title = titleOf(x) + ' — открыть на AniList';
-        const total = x && x.episodes ? x.episodes : '?';
-        if (entry === undefined) prog.textContent = '';
-        else if (!entry) prog.textContent = 'не в списке';
-        else {
-          const st = STATUS[entry.status] || '';
-          prog.textContent = entry.progress + '/' + total + (st ? ' · ' + st : '');
-          a.classList.toggle('alj-done', entry.status === 'COMPLETED');
-        }
-      } catch (e) {
-        console.warn('[AniList ↔ AJ]', e);
+        if (x && linkA) linkA.title = titleOf(x) + ' — открыть на AniList';
+        total = (x && x.episodes) || 0;
+        entry = e;
+        showProgress();
+        if (entry) markWatched(entry.progress);
+      } catch (err) {
+        console.warn('[AniList ↔ AJ]', err);
       }
     }
+
+    function showProgress(error) {
+      if (!progEl) return;
+      const shown = pending ?? (entry && entry.progress);
+      if (pending != null) progEl.textContent = pending + '/' + (total || '?');
+      else if (entry === undefined) progEl.textContent = '';
+      else if (!entry) progEl.textContent = 'не в списке';
+      else {
+        const st = STATUS[entry.status] || '';
+        progEl.textContent = entry.progress + '/' + (total || '?') + (st ? ' · ' + st : '');
+      }
+      chip.classList.toggle('alj-pending', pending != null);
+      chip.classList.toggle('alj-err', !!error);
+      linkA.classList.toggle('alj-done', pending == null && !!entry && entry.status === 'COMPLETED');
+      if (error) linkA.title = 'Не сохранилось: ' + error;
+      // Как у AniList: у Completed «+» нет, выше числа серий не прибавляем.
+      if (plusBtn && getToken()) plusBtn.hidden = (pending == null && entry && entry.status === 'COMPLETED') || (total > 0 && shown >= total);
+    }
+
+    // «+» — как «+» в списке AniList (anilist-list-cards 1.6): клики копятся,
+    // через SAVE_DELAY без кликов уходит одно сохранение с итоговым числом.
+    function plusOne() {
+      if (!linkedId || entry === undefined) return; // ещё не знаем, с какого числа
+      const base = pending ?? (entry ? entry.progress : 0);
+      if (total && base >= total) return;
+      pending = base + 1;
+      chip.dataset.drain = drain++ % 2 ? 'a' : 'b'; // смена имени анимации — перезапуск полоски
+      showProgress();
+      clearTimeout(saveTimer);
+      saveTimer = setTimeout(flush, SAVE_DELAY);
+    }
+
+    async function flush() {
+      clearTimeout(saveTimer);
+      if (pending == null || saving || !linkedId) return;
+      const id = linkedId;
+      const progress = pending;
+      const prev = entry;
+      const vars = { id, progress };
+      // Последняя серия → Completed (пересмотр: + 1 к счётчику пересмотров, как
+      // делает сайт); не в списке / в планах / пауза / брошено → Watching.
+      if (total && progress >= total) {
+        vars.status = 'COMPLETED';
+        if (prev && prev.status === 'REPEATING') vars.repeat = (prev.repeat || 0) + 1;
+      } else if (!prev || (prev.status !== 'CURRENT' && prev.status !== 'REPEATING')) vars.status = 'CURRENT';
+      saving = true;
+      let error = '';
+      try {
+        const j = await gql(
+          'mutation($id:Int,$progress:Int,$status:MediaListStatus,$repeat:Int){SaveMediaListEntry(mediaId:$id,progress:$progress,status:$status,repeat:$repeat){progress status repeat}}',
+          vars,
+          true
+        );
+        const e = j.data && j.data.SaveMediaListEntry;
+        if (!e) throw new Error((j.errors && j.errors[0] && j.errors[0].message) || 'нет ответа');
+        if (id === linkedId) {
+          entry = e;
+          markWatched(e.progress);
+        }
+      } catch (err) {
+        error = err.message || String(err);
+        console.warn('[AniList ↔ AJ]', err);
+      }
+      saving = false;
+      if (id !== linkedId) return;
+      if (pending === progress || error) pending = null;
+      showProgress(error);
+      if (pending != null) saveTimer = setTimeout(flush, SAVE_DELAY);
+      if (!getToken()) renderChip(); // токен отклонили — кнопка «войти»
+    }
+
+    // Прогресс AniList → отметки «просмотрено» AJ (сайт хранит их только в
+    // браузере, ставятся кружком на плитке; player.js сайта, «кнопки отметок
+    // для просмотренных серий»): localStorage 'playlists-<news_id>-<xfname>-<data-file>'
+    // = '1' + класс watched у span.playlists-view. Номер — из подписи «N серия»
+    // (спэшлы, OVA, «~» Kodik не трогаем), во всех озвучках и плеерах. Только
+    // ставим: снятые вручную выше прогресса и лишние не трогаем.
+    // Если серии части пронумерованы сквозь сезоны (13–24 при 12 эп. на
+    // AniList) — сдвиг на (первый номер − 1); у онгоингов без числа серий
+    // (Ван-Пис 1101+) номера абсолютные, как и прогресс AniList.
+    let markedUpTo = 0;
+    function markWatched(n) {
+      markedUpTo = n || 0;
+      if (!markedUpTo) return;
+      for (const box of document.querySelectorAll('.playlists-ajax')) {
+        if (String(box.dataset.news_id) !== newsId) continue;
+        const xf = box.dataset.xfname;
+        const eps = [];
+        for (const li of box.querySelectorAll('.playlists-videos li')) {
+          const m = /^(\d+)\s*серия$/i.exec(li.textContent.trim());
+          const view = li.querySelector('.playlists-view');
+          if (m && view && li.dataset.file) eps.push([+m[1], li, view]);
+        }
+        if (!eps.length) continue;
+        const nums = eps.map((x) => x[0]);
+        const min = Math.min(...nums);
+        const offset = total && min > 1 && Math.max(...nums) > total ? min - 1 : 0;
+        for (const [num, li, view] of eps) {
+          if (num - offset > markedUpTo) continue;
+          const key = 'playlists-' + newsId + '-' + xf + '-' + li.dataset.file;
+          if (localStorage.getItem(key) === null) localStorage.setItem(key, '1');
+          view.classList.add('watched');
+        }
+      }
+    }
+    // Плейлист приходит аяксом и может появиться позже ответа AniList.
+    // Проход — только когда число кружков изменилось (на смену серии сайт
+    // пересоздаёт iframe — это тоже мутация, но кружки те же).
+    let markScheduled = false;
+    let viewCount = -1;
+    new MutationObserver(() => {
+      if (!markedUpTo || markScheduled) return;
+      markScheduled = true;
+      requestAnimationFrame(() => {
+        markScheduled = false;
+        const n = document.querySelectorAll('.playlists-view').length;
+        if (n !== viewCount) {
+          viewCount = n;
+          markWatched(markedUpTo);
+        }
+      });
+    }).observe(document.body, { childList: true, subtree: true });
 
     // ---------- панель привязки ----------
     async function renderPanel() {
@@ -284,6 +487,7 @@
     }
 
     function assign(id) {
+      flush(); // накликанное «+» уходит старому тайтлу (id берётся до await)
       const map = getMap();
       map[newsId] = { id, t: Date.now() };
       GM_setValue('map', map);
@@ -311,9 +515,13 @@
       renderChip();
       if (panelOpen) renderPanel();
     });
-    // Вернулся со вкладки AniList — прогресс мог поменяться.
+    // Вошёл/вышел в другой вкладке — «+» меняется.
+    GM_addValueChangeListener('token', () => renderChip());
+    // Ушёл со вкладки — накликанное сохраняется сразу; вернулся со вкладки
+    // AniList — прогресс мог поменяться.
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible' && getMap()[newsId]) renderChip();
+      if (document.visibilityState === 'hidden') flush();
+      else if (getMap()[newsId]) renderChip();
     });
 
     // animejoy-title-ui собирает #ojx на document-start, но на случай гонки —
@@ -379,6 +587,16 @@
 .alj-prog:empty { display: none; }
 .alj-al.alj-done .alj-prog { color: #3fcf8e; }
 .alj-re { width: 26px; padding: 0; justify-content: center; color: var(--mu); }
+.alj-plus { width: 26px; padding: 0; justify-content: center; color: var(--al); font-size: 17px; font-weight: 500; }
+.alj-plus[hidden] { display: none; }
+.alj-login { color: var(--fa); border-style: dashed; }
+.alj-pending .alj-al { position: relative; overflow: hidden; }
+.alj-pending .alj-prog { color: #fff; }
+.alj-pending .alj-al::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 2px; background: var(--al); transform-origin: left; animation: alj-drain-a 3s linear forwards; }
+.alj-pending[data-drain=b] .alj-al::after { animation-name: alj-drain-b; }
+@keyframes alj-drain-a { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+@keyframes alj-drain-b { from { transform: scaleX(1); } to { transform: scaleX(0); } }
+.alj-err .alj-prog { color: #e85d75; }
 .alj-panel { position: fixed; top: 64px; right: 16px; z-index: 950; width: min(420px, calc(100vw - 32px)); max-height: calc(100vh - 96px); overflow: auto; padding: 12px; border: 1px solid var(--s3); border-radius: 14px; background: var(--s1); box-shadow: 0 16px 40px rgba(0, 0, 0, .55); }
 .alj-panel[hidden] { display: none; }
 .alj-head { display: flex; align-items: center; gap: 8px; margin-bottom: 2px; }
@@ -402,6 +620,8 @@
 `;
 
   // Запуск — в самом конце: STYLES и прочие const выше уже объявлены (TDZ).
-  if (location.hostname === 'anilist.co') initAniList();
-  else initAJ();
+  if (location.hostname === 'anilist.co') {
+    if (location.pathname === '/api/v2/oauth/pin') capturePin();
+    else initAniList();
+  } else initAJ();
 })();
