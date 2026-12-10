@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AnimeJoy (ajsubs) Episode Nav
 // @namespace    local
-// @version      1.21
-// @description  Ctrl+Left/Right — переключение серии на ajsubs.ru, animejoy.ru и его зеркале otakujoy.fun (AnimeJoy), у плеера Alloha — его же кнопками ‹ ›. F9 — псевдо-fullscreen плеера (Esc — выход), кнопки полного экрана Mail и PiP Alloha включают его же; Ctrl+←/→ из родного полного экрана плеера сначала выходит из него и включает псевдо-fullscreen (иначе новый плеер OK «залипает» в полном экране). У Alloha вычищает из субтитров остатки ASS (векторные маски "m 20 73 l ...", теги {…}, дубли-слои; кнопка-метла в панели плеера вкл/выкл), Shift+↑/↓ — размер субтитров Alloha. AllVideo: ↑/↓ меняют громкость шагом 10% и запоминают её. Работает и когда фокус внутри iframe плеера (postMessage-мост), после переключения фокус ставится на <video> внутри плеера.
+// @version      1.22
+// @description  Ctrl+Left/Right — переключение серии на ajsubs.ru, animejoy.ru и его зеркале otakujoy.fun (AnimeJoy), у плеера Alloha — его же кнопками ‹ ›. F9 — псевдо-fullscreen плеера (Esc — выход), кнопки полного экрана Mail и PiP Alloha включают его же; Ctrl+←/→ из родного полного экрана плеера сначала выходит из него и включает псевдо-fullscreen (иначе новый плеер OK «залипает» в полном экране). OK: Space до первого запуска жмёт его кнопку запуска, хоткеи OK работают при любом фокусе в плеере. Клик по серии тоже переводит фокус в плеер. У Alloha вычищает из субтитров остатки ASS (векторные маски "m 20 73 l ...", теги {…}, дубли-слои; кнопка-метла в панели плеера вкл/выкл), Shift+↑/↓ — размер субтитров Alloha. AllVideo: ↑/↓ меняют громкость шагом 10% и запоминают её. Работает и когда фокус внутри iframe плеера (postMessage-мост), после переключения фокус ставится на <video> внутри плеера.
 // Плееры живут на своих доменах, а у Alloha домен случайный и меняется
 // (politician-as.stravers.live на 2026-11), поэтому скрипт запускается везде,
 // а сразу за шапкой кода гейтится: верхний документ — только ajsubs/animejoy/otakujoy,
@@ -95,7 +95,9 @@
       timer = null;
       if (isRealTextInput(document.activeElement)) return;
 
-      const video = document.querySelector('video');
+      // У OK хоткеи слушает не <video>, а div.keyboard-controls в shadow root
+      // (см. installOk); до первого запуска его нет — ждём опросом.
+      const video = isOk() ? okKeyTarget() : document.querySelector('video');
       if (video) {
         if (!video.hasAttribute('tabindex')) video.setAttribute('tabindex', '-1');
         try {
@@ -103,7 +105,7 @@
         } catch (e) {
           /* не критично: фокус останется на самом <iframe> */
         }
-        if (document.activeElement === video) {
+        if (video.getRootNode().activeElement === video) {
           armPlayer();
           report(true);
           return;
@@ -180,7 +182,79 @@
     installAllplay();
     installAssCueCleaner();
     installCaptionSizeKeys();
+    installOk();
     if (location.hostname === 'my.mail.ru') installMailFullscreenIntercept();
+  }
+
+  // ==================== OK (ok.ru/videoembed) ====================
+  //
+  // До первого запуска в документе плеера только постер с кнопкой
+  // div.vid_play: <video> нет, Space и стрелки OK не слушает вовсе — после
+  // Ctrl+→ фокус в плеере стоял, а серия с пульта/геймпада не запускалась.
+  // Клик по .vid_play строит плеер в открытом shadow root
+  // (div.shadow-root-container): два <video> (основной — video.player-media)
+  // и div.keyboard-controls[tabindex=-1] во весь плеер. Родные хоткеи OK
+  // (Space, ←/→ ±10 с, …) работают, только когда фокус на нём (на body
+  // документа плеера — нет); после клика OK сам ставит туда фокус.
+  // Синтетические keydown на нём OK тоже принимает.
+  function isOk() {
+    return /(^|\.)ok\.ru$/.test(location.hostname);
+  }
+
+  function okKeyTarget() {
+    const host = document.querySelector('.shadow-root-container');
+    return (host && host.shadowRoot && host.shadowRoot.querySelector('.keyboard-controls')) || null;
+  }
+
+  function installOk() {
+    if (!isOk()) return;
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        // Свои же копии нажатия (ниже) пропускаем к плееру.
+        if (!e.isTrusted) return;
+        if (e.ctrlKey || e.altKey || e.metaKey) return;
+        if (e.key === 'F9' || e.key === 'Escape') return;
+        if (isRealTextInput(e.target)) return;
+
+        const target = okKeyTarget();
+        if (!target) {
+          // Плеер ещё не построен: Space = кнопка запуска. Настоящее нажатие
+          // даёт фрейму активацию — серия стартует со звуком.
+          const btn = document.querySelector('.vid_play');
+          if (e.key !== ' ' || e.repeat || !btn) return;
+          e.preventDefault();
+          e.stopImmediatePropagation();
+          btn.click();
+          return;
+        }
+
+        // Плеер построен, но фокус в документе не на нём (body после смены
+        // фокуса сверху и т.п.) — ставим и отдаём ему копию нажатия.
+        if (target.getRootNode().activeElement === target) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        try {
+          target.focus({ preventScroll: true });
+        } catch (err) {
+          /* не критично */
+        }
+        target.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: e.key,
+            code: e.code,
+            keyCode: e.keyCode,
+            which: e.which,
+            shiftKey: e.shiftKey,
+            repeat: e.repeat,
+            bubbles: true,
+            composed: true,
+            cancelable: true
+          })
+        );
+      },
+      true
+    );
   }
 
   // Размер субтитров Alloha (AllPlay) — Shift+↑/↓, с геймпада ✕ + D-pad ↑/↓
@@ -624,7 +698,9 @@
   // AllPlay (Alloha) хоткеи пускает без мыши, а синтетическое наведение ему
   // только показывает панель управления на каждое нажатие — не шлём.
   function armPlayer() {
-    if (isAllplay()) return;
+    // OK: «клик» по центру мимо кнопок ему не нужен (хоткеи — фокусом на
+    // .keyboard-controls) и мог бы поставить на паузу.
+    if (isAllplay() || isOk()) return;
     armPlayerHover();
     armPlayerClick();
   }
@@ -1104,6 +1180,23 @@
     if (data.delta !== 1 && data.delta !== -1) return;
     navigate(data.delta);
   });
+
+  // Серию выбрали кликом (мышью или курсором пульта): фокус остаётся на body,
+  // и Space/стрелки дальше уходят странице, а не плееру. Переносим в плеер
+  // так же, как после Ctrl+←/→. Сайт пересоздаёт iframe в своём обработчике
+  // клика (делегирован на body) — поэтому после него, через setTimeout.
+  document.addEventListener(
+    'click',
+    (e) => {
+      if (!e.isTrusted || !e.target.closest) return;
+      if (!e.target.closest('.playlists-videos li')) return;
+      setTimeout(() => {
+        focusPlayer();
+        requestVideoFocus();
+      }, 0);
+    },
+    true
+  );
 
   // ==================== Хоткеи ====================
 

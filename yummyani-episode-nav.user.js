@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         YummyAnime Episode Nav
 // @namespace    local
-// @version      1.15
-// @description  Ctrl+Left/Right — переключение серии на old.yummyani.me / old.yummy-ani.me. F9 — псевдо-fullscreen плеера (Esc — выход), кнопка PiP плеера Alloha включает его же. У Alloha вычищает из субтитров остатки ASS (маски "m 20 73 l ...", теги {…}, дубли-слои; кнопка-метла в панели плеера вкл/выкл), Shift+↑/↓ — размер субтитров Alloha. Работает и когда фокус внутри iframe плеера (postMessage-мост), после переключения фокус ставится на <video> внутри плеера.
+// @version      1.16
+// @description  Ctrl+Left/Right — переключение серии на old.yummyani.me / old.yummy-ani.me. F9 — псевдо-fullscreen плеера (Esc — выход), кнопка PiP плеера Alloha включает его же. У Alloha вычищает из субтитров остатки ASS (маски "m 20 73 l ...", теги {…}, дубли-слои; кнопка-метла в панели плеера вкл/выкл), Shift+↑/↓ — размер субтитров Alloha. Работает и когда фокус внутри iframe плеера (postMessage-мост), после переключения фокус ставится на <video> внутри плеера. Ctrl+←/→ из родного полного экрана плеера сначала выходит из него и включает псевдо-fullscreen.
 // @match        *://old.yummyani.me/*
 // @match        *://old.yummy-ani.me/*
 // @match        *://ru.yummyani.me/*
@@ -836,6 +836,70 @@
     return 'switched';
   }
 
+  // Переключит ли switchEpisode серию — без клика (для выхода из родного
+  // fullscreen заранее, см. navigate).
+  function hasNeighbourEpisode(delta) {
+    const container = findEpisodesContainer();
+    if (!container) return false;
+    const items = [...container.children];
+    if (items.length < 2) return false;
+    const idx = currentIndex(items);
+    return idx !== -1 && !!items[idx + delta];
+  }
+
+  // Родной fullscreen плеера (кнопка плеера / F): в нашем документе
+  // fullscreenElement — сам <iframe> плеера, а сайт на каждую серию его
+  // пересоздаёт. Chrome выходит из полного экрана асинхронно, новый плеер
+  // стартует посреди выхода и «залипает» (на animejoy так вёл себя OK: кнопка
+  // «выйти из полного экрана» не работает, серия не запускается — см.
+  // ajsubs-episode-nav 1.21). Поэтому сначала штатно выходим, ждём, пока окно
+  // вернётся, включаем псевдо-fullscreen (родной обратно не включить — нужен
+  // жест внутри нового плеера) и только потом переключаем.
+  const NATIVE_FS_SETTLE_MS = 300;
+  const NATIVE_FS_TIMEOUT_MS = 1500;
+  let leavingNativeFs = false;
+
+  function leaveNativeFullscreen() {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        document.removeEventListener('fullscreenchange', onChange);
+        resolve();
+      };
+      const onChange = () => {
+        if (!document.fullscreenElement) setTimeout(finish, NATIVE_FS_SETTLE_MS);
+      };
+      document.addEventListener('fullscreenchange', onChange);
+      setTimeout(finish, NATIVE_FS_TIMEOUT_MS);
+      try {
+        document.exitFullscreen().catch(finish);
+      } catch (e) {
+        finish();
+      }
+    });
+  }
+
+  // Те же результаты, что у switchEpisode; при выходе из родного fullscreen
+  // переключение откладывается, но результат — 'switched'.
+  function navigate(delta) {
+    const frame = playerFrame();
+    if (frame && document.fullscreenElement === frame && hasNeighbourEpisode(delta)) {
+      // Повторные Ctrl+←/→, пока выходим, глотаем — иначе выход начнётся дважды.
+      if (leavingNativeFs) return 'switched';
+      leavingNativeFs = true;
+      leaveNativeFullscreen().then(() => {
+        leavingNativeFs = false;
+        if (!fsActive()) enterFullscreen();
+        switchEpisode(delta);
+      });
+      return 'switched';
+    }
+    if (leavingNativeFs) return 'switched';
+    return switchEpisode(delta);
+  }
+
   // Ctrl+Left/Right, нажатый внутри iframe плеера, прилетает сюда сообщением;
   // им же плеер подтверждает, что забрал фокус на <video>.
   window.addEventListener('message', (e) => {
@@ -859,7 +923,7 @@
 
     if (data.type !== NAV_MESSAGE) return;
     if (data.delta !== 1 && data.delta !== -1) return;
-    switchEpisode(data.delta);
+    navigate(data.delta);
   });
 
   // ==================== Хоткеи ====================
@@ -899,7 +963,7 @@
       // перемотку и ctrlKey не проверяет. Но глушим только когда список серий
       // реально найден, иначе на остальных страницах сайта Ctrl+Left/Right
       // остаётся штатным браузерным/страничным хоткеем.
-      if (switchEpisode(e.key === 'ArrowRight' ? 1 : -1) !== 'unavailable') {
+      if (navigate(e.key === 'ArrowRight' ? 1 : -1) !== 'unavailable') {
         e.preventDefault();
         e.stopPropagation();
       }

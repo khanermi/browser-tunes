@@ -50,6 +50,7 @@ DOM, проверенные на живой странице. Не выводи 
 | Alloha / AllPlay | Ctrl+←/→ — его кнопками `button[data-allplay="prev\|next"]`, если на сайте один пункт на сезон | ajsubs 1.7, kinogo | — |
 | Alloha / AllPlay | PiP `button[data-allplay="pip"]` → псевдо-fullscreen (click в capture на `window`) | yummyani, ajsubs 1.7 | — |
 | Alloha / AllPlay | **Размер субтитров Shift+↑/↓** — `.click()` по скрытым `[id$="-fontSize"] button[role=menuitemradio]`, подсказка «Субтитры N%», с топа — сообщением | `ajsubs-episode-nav` 1.10 (`installCaptionSizeKeys`, исходник), копии в `yummyani-episode-nav` 1.9 и `kinogo-allplay-episode-nav` 1.5 — правишь одну, правь все | — |
+| OK (`ok.ru/videoembed`; до старта только `div.vid_play`, потом open shadow root `div.shadow-root-container`) | **Space до старта → `.vid_play.click()`; хоткеи — фокусом на `.keyboard-controls` в shadow root** (на body OK их не слушает), фокус уплыл — копия keydown туда | `ajsubs-episode-nav` 1.22 (`installOk`) | — |
 
 Тюн, который пригодится другим сайтам с тем же плеером, — сразу строкой сюда.
 

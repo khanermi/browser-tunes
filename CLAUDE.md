@@ -170,6 +170,10 @@
     же код, что в `ajsubs-episode-nav` 1.17 (описание там); маска внутри
     `<b>…</b>` (1.14) — как в ajsubs 1.18. Здесь проверен
     только синтаксис.
+- **Ctrl+←/→ из родного fullscreen (1.16)** — перенос из `ajsubs-episode-nav`
+  1.21 (описание там): если `document.fullscreenElement` — iframe плеера и
+  соседняя серия есть, сначала `exitFullscreen()`, потом псевдо-fullscreen и
+  серия; `navigate` обёрткой над `switchEpisode`. Здесь только `node --check`.
 - **Плеер CVH — матрёшка с shadow DOM** (1.5). `ru.yummyani.me/iframeCVH.html`
   — только обёртка: в ней `<video-player>` с открытым `shadowRoot`, в нём
   `iframe.vk-player-iframe` на `player.cdnvideohub.com` (тоже рисует всё в
@@ -326,6 +330,32 @@
   `exitFullscreen`: порядок выход → 300 мс → F9 → серия, двойное нажатие —
   одно переключение, зависший выход — по таймауту. Настоящий полный экран в
   автоматизации не включается (клик по кнопке OK — `fullscreenElement` null).
+- **OK (`ok.ru/videoembed`, 1.22): Space до первого запуска и фокус.**
+  До старта в документе плеера только постер с `div.vid_play` (кнопка
+  запуска): `<video>` нет, Space/стрелки OK не слушает вообще — после
+  Ctrl+→ фокус в iframe стоял, а ⏯ пульта (Space) серию не запускал, мост
+  отвечал `hasVideo: false`. Клик по `.vid_play` строит плеер в **открытом
+  shadow root** `div.shadow-root-container`: два `<video>` (основной —
+  `video.player-media`, второй без src) и `div.keyboard-controls
+  [tabindex=-1]` во весь плеер. Родные хоткеи OK (Space, ←/→ ±10 с) работают
+  **только при фокусе на `.keyboard-controls`**; на body документа плеера —
+  нет. После клика OK сам ставит туда фокус; синтетические keydown на нём
+  принимает. `installOk` (ставится с мостом хоткея): настоящий Space без
+  плеера → `.vid_play.click()` (активация от нажатия — стартует со звуком);
+  плеер есть, а фокус не на нём → фокус на `.keyboard-controls` + копия
+  keydown туда (`isTrusted` отличает копию); мост фокуса для OK фокусит
+  `.keyboard-controls`, а не `<video>`; `armPlayer` для OK не шлём. Позицию
+  OK помнит в `localStorage._vp_movielastPlayingTime` (`[{id, time}]`), у
+  iframe на сайте хранилище партиционировано — тесты во вкладке `ok.ru` его
+  не трогают. Проверено настоящими нажатиями (функции вставлены во фрейм
+  `ok.ru/videoembed/…` внутри страницы `ok.ru`): Space на body до старта —
+  серия пошла, звук есть, фокус на `.keyboard-controls`; фокус на body —
+  Space ставит паузу, → +10 с.
+- **Клик по серии переводит фокус в плеер (1.22)**: доверенный `click` по
+  `.playlists-videos li` (capture на `document`) → после обработчика сайта
+  `focusPlayer` + `requestVideoFocus`, как после Ctrl+←/→ (раньше фокус
+  оставался на body, и Space после выбора серии курсором пульта шёл странице).
+  Только `node --check`.
 - **Список серий — обычный DOM без хэшей**: плейлист грузится аяксом
   (`/engine/ajax/playlists.php`, логика в `templates/AnimeJoy/playlists/player.js`),
   и в `.playlists-videos` лежат серии **всех** озвучек и плееров сразу. Серии
