@@ -1,10 +1,12 @@
 // ==UserScript==
 // @name         YummyAnime Episode Nav
 // @namespace    local
-// @version      1.14
-// @description  Ctrl+Left/Right — переключение серии на old.yummyani.me. F9 — псевдо-fullscreen плеера (Esc — выход), кнопка PiP плеера Alloha включает его же. У Alloha вычищает из субтитров остатки ASS (маски "m 20 73 l ...", теги {…}, дубли-слои; кнопка-метла в панели плеера вкл/выкл), Shift+↑/↓ — размер субтитров Alloha. Работает и когда фокус внутри iframe плеера (postMessage-мост), после переключения фокус ставится на <video> внутри плеера.
+// @version      1.15
+// @description  Ctrl+Left/Right — переключение серии на old.yummyani.me / old.yummy-ani.me. F9 — псевдо-fullscreen плеера (Esc — выход), кнопка PiP плеера Alloha включает его же. У Alloha вычищает из субтитров остатки ASS (маски "m 20 73 l ...", теги {…}, дубли-слои; кнопка-метла в панели плеера вкл/выкл), Shift+↑/↓ — размер субтитров Alloha. Работает и когда фокус внутри iframe плеера (postMessage-мост), после переключения фокус ставится на <video> внутри плеера.
 // @match        *://old.yummyani.me/*
+// @match        *://old.yummy-ani.me/*
 // @match        *://ru.yummyani.me/*
+// @match        *://ru.yummy-ani.me/*
 // @match        *://kodikplayer.com/*
 // @match        *://*.kodikres.com/*
 // @match        *://video.sibnet.ru/*
@@ -25,7 +27,9 @@
   const FS_MESSAGE = 'yummyani-episode-nav-fullscreen';
   // Топ → плеер: Shift+↑/↓ — шаг размера субтитров (Alloha).
   const CAPTION_SIZE_MESSAGE = 'yummyani-episode-nav-caption-size';
-  const SITE_HOST = /(^|\.)yummyani\.me$/;
+  // 2026-12: сайт переехал на old.yummy-ani.me (старый old.yummyani.me тоже отвечает),
+  // CVH по-прежнему с ru.yummyani.me — его referrer теперь yummy-ani.me.
+  const SITE_HOST = /(^|\.)yummy-?ani\.me$/;
 
   // Плеер успевает перекрасить активную серию только через ~1-1.5 с после клика
   // (класс-маркер переезжает за ~0.4 с, фон — заметно позже). Пока фон не догнал,

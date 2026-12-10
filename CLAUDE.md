@@ -52,7 +52,11 @@
 у сайтов слишком разная механика (псевдо-fullscreen там свой, с 1.3).
 
 ### `yummyani-episode-nav.user.js`
-Сайт: `old.yummyani.me`. `Ctrl+←/→` — переключение серии текущей
+Сайт: `old.yummyani.me`, с 2026-12 основной — `old.yummy-ani.me` (1.15: `@match` для `old.`/`ru.yummy-ani.me`,
+`SITE_HOST` = `yummy-?ani.me`; без этого скрипт на новом домене не запускался, а Kodik/CVH во фрейме
+не узнавали referrer). Разметка та же; CVH по-прежнему `ru.yummyani.me/iframeCVH.html`, Kodik — `kodikplayer.com`.
+Проверено вставкой 1.15 на `old.yummy-ani.me` («Золотое божество 2», Kodik): синтетический Ctrl+→ / Ctrl+← —
+серия 1 → 2 → 1. `Ctrl+←/→` — переключение серии текущей
 озвучки/плеера, с переносом фокуса на `<video>` внутри плеера (чтобы Space
 после переключения сразу работал как play/pause). С 1.3 `F9` — псевдо-fullscreen
 любого плеера (`Esc` — выход), а кнопка PiP плеера Alloha включает его же.
