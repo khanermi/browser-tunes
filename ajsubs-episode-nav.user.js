@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AnimeJoy (ajsubs) Episode Nav
 // @namespace    local
-// @version      1.20
-// @description  Ctrl+Left/Right — переключение серии на ajsubs.ru, animejoy.ru и его зеркале otakujoy.fun (AnimeJoy), у плеера Alloha — его же кнопками ‹ ›. F9 — псевдо-fullscreen плеера (Esc — выход), кнопки полного экрана Mail и PiP Alloha включают его же. У Alloha вычищает из субтитров остатки ASS (векторные маски "m 20 73 l ...", теги {…}, дубли-слои; кнопка-метла в панели плеера вкл/выкл), Shift+↑/↓ — размер субтитров Alloha. AllVideo: ↑/↓ меняют громкость шагом 10% и запоминают её. Работает и когда фокус внутри iframe плеера (postMessage-мост), после переключения фокус ставится на <video> внутри плеера.
+// @version      1.21
+// @description  Ctrl+Left/Right — переключение серии на ajsubs.ru, animejoy.ru и его зеркале otakujoy.fun (AnimeJoy), у плеера Alloha — его же кнопками ‹ ›. F9 — псевдо-fullscreen плеера (Esc — выход), кнопки полного экрана Mail и PiP Alloha включают его же; Ctrl+←/→ из родного полного экрана плеера сначала выходит из него и включает псевдо-fullscreen (иначе новый плеер OK «залипает» в полном экране). У Alloha вычищает из субтитров остатки ASS (векторные маски "m 20 73 l ...", теги {…}, дубли-слои; кнопка-метла в панели плеера вкл/выкл), Shift+↑/↓ — размер субтитров Alloha. AllVideo: ↑/↓ меняют громкость шагом 10% и запоминают её. Работает и когда фокус внутри iframe плеера (postMessage-мост), после переключения фокус ставится на <video> внутри плеера.
 // Плееры живут на своих доменах, а у Alloha домен случайный и меняется
 // (politician-as.stravers.live на 2026-11), поэтому скрипт запускается везде,
 // а сразу за шапкой кода гейтится: верхний документ — только ajsubs/animejoy/otakujoy,
@@ -840,7 +840,7 @@
   // плеера) соседний пункт — другой плеер, туда не переходим.
   const RANGE_RE = /^\s*\d+\s*[-–]\s*\d+\s*$/;
 
-  function crossRange(edge, delta) {
+  function neighbourRange(edge, delta) {
     const id = edge && edge.getAttribute('data-id');
     if (!id) return null;
     const chip = [...document.querySelectorAll('.playlists-lists li.visible')].find((li) => li.getAttribute('data-id') === id);
@@ -848,9 +848,25 @@
     const chips = [...chip.parentElement.children].filter((li) => li.classList.contains('visible'));
     const next = chips[chips.indexOf(chip) + delta];
     if (!next || !RANGE_RE.test(next.textContent)) return null;
+    return next;
+  }
+
+  function crossRange(edge, delta) {
+    const next = neighbourRange(edge, delta);
+    if (!next) return null;
     next.click();
     const items = visibleEpisodes();
     return (delta > 0 ? items[0] : items[items.length - 1]) || null;
+  }
+
+  // Переключит ли switchEpisode серию — без кликов (для выхода из родного
+  // fullscreen заранее, см. navigate).
+  function hasNeighbourEpisode(delta) {
+    const items = visibleEpisodes();
+    if (items.length < 2) return false;
+    const idx = items.findIndex((li) => li.classList.contains('active'));
+    if (idx === -1) return false;
+    return !!items[idx + delta] || !!neighbourRange(items[idx], delta);
   }
 
   function playerFrame() {
@@ -1011,7 +1027,55 @@
     return true;
   }
 
+  // Родной fullscreen плеера (□ = f, кнопка плеера): в нашем документе
+  // fullscreenElement — сам <iframe> плеера. Клик по серии сносит этот iframe,
+  // Chrome выходит из полного экрана асинхронно, а новый плеер стартует
+  // посреди выхода: OK (ok.ru) после этого показывает кнопку «выйти из полного
+  // экрана», которая ничего не делает, и серия не запускается. Поэтому сначала
+  // штатно выходим, ждём, пока окно вернётся, и только потом переключаем, а
+  // вместо родного режима включаем псевдо-fullscreen — плеер остаётся на весь
+  // экран окна. Обратно в родной не вернуть: нужен жест внутри нового плеера.
+  const NATIVE_FS_SETTLE_MS = 300;
+  const NATIVE_FS_TIMEOUT_MS = 1500;
+  let leavingNativeFs = false;
+
+  function leaveNativeFullscreen() {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        document.removeEventListener('fullscreenchange', onChange);
+        resolve();
+      };
+      const onChange = () => {
+        if (!document.fullscreenElement) setTimeout(finish, NATIVE_FS_SETTLE_MS);
+      };
+      document.addEventListener('fullscreenchange', onChange);
+      setTimeout(finish, NATIVE_FS_TIMEOUT_MS);
+      try {
+        document.exitFullscreen().catch(finish);
+      } catch (e) {
+        finish();
+      }
+    });
+  }
+
   function navigate(delta) {
+    const frame = playerFrame();
+    if (frame && document.fullscreenElement === frame && hasNeighbourEpisode(delta)) {
+      // Повторные Ctrl+←/→, пока выходим, глотаем — иначе выход начнётся дважды.
+      if (leavingNativeFs) return true;
+      leavingNativeFs = true;
+      leaveNativeFullscreen().then(() => {
+        leavingNativeFs = false;
+        if (!fsContainer) enterFullscreen();
+        switchEpisode(delta);
+      });
+      return true;
+    }
+    if (leavingNativeFs) return true;
+
     const result = switchEpisode(delta);
     if (result !== 'unavailable') return true;
     return switchEpisodeInPlayer(delta);
