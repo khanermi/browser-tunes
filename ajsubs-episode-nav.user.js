@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AnimeJoy (ajsubs) Episode Nav
 // @namespace    local
-// @version      1.22
-// @description  Ctrl+Left/Right — переключение серии на ajsubs.ru, animejoy.ru и его зеркале otakujoy.fun (AnimeJoy), у плеера Alloha — его же кнопками ‹ ›. F9 — псевдо-fullscreen плеера (Esc — выход), кнопки полного экрана Mail и PiP Alloha включают его же; Ctrl+←/→ из родного полного экрана плеера сначала выходит из него и включает псевдо-fullscreen (иначе новый плеер OK «залипает» в полном экране). OK: Space до первого запуска жмёт его кнопку запуска, хоткеи OK работают при любом фокусе в плеере. Клик по серии тоже переводит фокус в плеер. У Alloha вычищает из субтитров остатки ASS (векторные маски "m 20 73 l ...", теги {…}, дубли-слои; кнопка-метла в панели плеера вкл/выкл), Shift+↑/↓ — размер субтитров Alloha. AllVideo: ↑/↓ меняют громкость шагом 10% и запоминают её. Работает и когда фокус внутри iframe плеера (postMessage-мост), после переключения фокус ставится на <video> внутри плеера.
+// @version      1.23
+// @description  Ctrl+Left/Right — переключение серии на ajsubs.ru, animejoy.ru и его зеркале otakujoy.fun (AnimeJoy), у плеера Alloha — его же кнопками ‹ ›. F9 — псевдо-fullscreen плеера (Esc — выход), кнопки полного экрана Mail и PiP Alloha включают его же; Ctrl+←/→ из родного полного экрана открывает следующую серию тоже в полном экране, f после этого выходит на страницу. OK: Space до первого запуска жмёт его кнопку запуска, хоткеи OK работают при любом фокусе в плеере. Клик по серии тоже переводит фокус в плеер. У Alloha вычищает из субтитров остатки ASS (векторные маски "m 20 73 l ...", теги {…}, дубли-слои; кнопка-метла в панели плеера вкл/выкл), Shift+↑/↓ — размер субтитров Alloha. AllVideo: ↑/↓ меняют громкость шагом 10% и запоминают её. Работает и когда фокус внутри iframe плеера (postMessage-мост), после переключения фокус ставится на <video> внутри плеера.
 // Плееры живут на своих доменах, а у Alloha домен случайный и меняется
 // (politician-as.stravers.live на 2026-11), поэтому скрипт запускается везде,
 // а сразу за шапкой кода гейтится: верхний документ — только ajsubs/animejoy/otakujoy,
@@ -24,6 +24,10 @@
   const FOCUS_MESSAGE = 'ajsubs-episode-nav-focus-video';
   const FOCUS_ACK = 'ajsubs-episode-nav-video-focused';
   const FS_MESSAGE = 'ajsubs-episode-nav-fullscreen';
+  // Топ ↔ плеер: держит ли полный экран сама страница (контейнер плеера, а не
+  // плеер, — см. «Родной fullscreen и смена серии»). Плеер спрашивает при
+  // загрузке (query) и просит выйти (exit), топ отвечает { on }.
+  const CONTAINER_FS_MESSAGE = 'ajsubs-episode-nav-container-fullscreen';
   // Топ → плеер: "переключи серию сам" — когда списка серий на сайте нет
   // (у Alloha один пункт на весь сезон, серии внутри плеера).
   const PLAYER_NAV_MESSAGE = 'ajsubs-episode-nav-player-nav';
@@ -146,6 +150,7 @@
   function installKeyBridge() {
     if (keyBridgeInstalled) return;
     keyBridgeInstalled = true;
+    installContainerFsBridge();
 
     window.addEventListener(
       'keydown',
@@ -184,6 +189,52 @@
     installCaptionSizeKeys();
     installOk();
     if (location.hostname === 'my.mail.ru') installMailFullscreenIntercept();
+  }
+
+  // Полный экран держит страница, а плеер о нём не знает: его f попросил бы
+  // полный экран для себя (Playerjs ещё и сбивался — следующий f ничего не
+  // делал), а OK до первого запуска f не слушает вовсе. Поэтому в этом режиме f
+  // — наш: просим страницу выйти. По e.code — работает и в русской раскладке.
+  function installContainerFsBridge() {
+    let on = false;
+
+    window.addEventListener('message', (e) => {
+      if (!e.data || e.data.type !== CONTAINER_FS_MESSAGE || e.source === window) return;
+      if (e.source !== window.top && e.source !== window.parent) return;
+      on = e.data.on === true;
+      for (let i = 0; i < window.frames.length; i++) {
+        window.frames[i].postMessage({ type: CONTAINER_FS_MESSAGE, on }, '*');
+      }
+    });
+
+    // Playerjs включает полный экран по keyup — глушим и его, причём после
+    // нашего keydown: к этому моменту on уже может быть сброшен.
+    let swallowKeyup = false;
+    window.addEventListener(
+      'keyup',
+      (e) => {
+        if (!swallowKeyup || e.code !== 'KeyF') return;
+        swallowKeyup = false;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+      },
+      true
+    );
+
+    window.addEventListener(
+      'keydown',
+      (e) => {
+        if (!on || e.code !== 'KeyF' || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+        if (isRealTextInput(e.target)) return;
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        swallowKeyup = true;
+        if (!e.repeat) window.top.postMessage({ type: CONTAINER_FS_MESSAGE, action: 'exit' }, '*');
+      },
+      true
+    );
+
+    window.top.postMessage({ type: CONTAINER_FS_MESSAGE, action: 'query' }, '*');
   }
 
   // ==================== OK (ok.ru/videoembed) ====================
@@ -1103,17 +1154,52 @@
     return true;
   }
 
+  // ==================== Родной fullscreen и смена серии ====================
+  //
   // Родной fullscreen плеера (□ = f, кнопка плеера): в нашем документе
   // fullscreenElement — сам <iframe> плеера. Клик по серии сносит этот iframe,
   // Chrome выходит из полного экрана асинхронно, а новый плеер стартует
   // посреди выхода: OK (ok.ru) после этого показывает кнопку «выйти из полного
-  // экрана», которая ничего не делает, и серия не запускается. Поэтому сначала
-  // штатно выходим, ждём, пока окно вернётся, и только потом переключаем, а
-  // вместо родного режима включаем псевдо-fullscreen — плеер остаётся на весь
-  // экран окна. Обратно в родной не вернуть: нужен жест внутри нового плеера.
+  // экрана», которая ничего не делает, и серия не запускается. Поэтому перед
+  // сменой серии переводим в полный экран контейнер .playlists-iframe: он ложится
+  // поверх iframe без выхода из полного экрана, сайт его не пересоздаёт, и
+  // следующие серии открываются в том же полном экране. Жест для
+  // requestFullscreen есть: нажатие внутри cross-origin iframe активирует и
+  // родительские документы.
+  //
+  // Новый плеер о нашем полном экране не знает: f перехватывает мост
+  // (installContainerFsBridge), а кнопка плеера или двойной клик просят полный
+  // экран для себя — поверх контейнера. Для пользователя это «выйти», поэтому
+  // по такому запросу выходим совсем — на обычную страницу. Не сразу: плеер
+  // должен успеть увидеть свой вход, иначе его кнопка остаётся в «выйти».
+  //
+  // Запасной путь, если Chrome отказал: штатно выйти, дождаться окна, включить
+  // псевдо-fullscreen и только потом переключить серию.
   const NATIVE_FS_SETTLE_MS = 300;
   const NATIVE_FS_TIMEOUT_MS = 1500;
   let leavingNativeFs = false;
+  const PLAYER_FS_SETTLE_MS = 300;
+  let containerFs = false; // полный экран держит наш контейнер
+
+  // animejoy-title-ui держит html { scrollbar-gutter: stable }: без этого справа
+  // от плеера в полном экране контейнера остаётся полоса под прокрутку.
+  function addContainerFsStyle() {
+    if (document.getElementById('aen-container-fs')) return;
+    const style = document.createElement('style');
+    style.id = 'aen-container-fs';
+    style.textContent =
+      'html:has(.playlists-iframe:fullscreen){overflow:hidden!important;scrollbar-gutter:auto!important}';
+    document.head.append(style);
+  }
+
+  function setContainerFs(on) {
+    if (containerFs === on) return;
+    containerFs = on;
+    const frame = playerFrame();
+    if (frame && frame.contentWindow) {
+      frame.contentWindow.postMessage({ type: CONTAINER_FS_MESSAGE, on }, '*');
+    }
+  }
 
   function leaveNativeFullscreen() {
     return new Promise((resolve) => {
@@ -1137,16 +1223,49 @@
     });
   }
 
+  // exitFullscreen снимает только верхний элемент — повторяем, пока под ним
+  // остаётся контейнер.
+  async function exitAllNativeFullscreen() {
+    setContainerFs(false);
+    for (let i = 0; i < 3 && document.fullscreenElement; i++) {
+      try {
+        await document.exitFullscreen();
+      } catch (e) {
+        break;
+      }
+    }
+  }
+
+  document.addEventListener('fullscreenchange', () => {
+    const el = document.fullscreenElement;
+    if (!el) setContainerFs(false);
+    else if (containerFs && el === playerFrame()) {
+      setContainerFs(false);
+      setTimeout(exitAllNativeFullscreen, PLAYER_FS_SETTLE_MS);
+    }
+  });
+
+  async function switchFromNativeFullscreen(delta) {
+    const container = document.querySelector('.playlists-iframe');
+    addContainerFsStyle();
+    try {
+      await container.requestFullscreen();
+      setContainerFs(true);
+    } catch (e) {
+      await leaveNativeFullscreen();
+      if (!fsContainer) enterFullscreen();
+    }
+    switchEpisode(delta);
+  }
+
   function navigate(delta) {
     const frame = playerFrame();
     if (frame && document.fullscreenElement === frame && hasNeighbourEpisode(delta)) {
-      // Повторные Ctrl+←/→, пока выходим, глотаем — иначе выход начнётся дважды.
+      // Повторные Ctrl+←/→, пока режим меняется, глотаем.
       if (leavingNativeFs) return true;
       leavingNativeFs = true;
-      leaveNativeFullscreen().then(() => {
+      switchFromNativeFullscreen(delta).finally(() => {
         leavingNativeFs = false;
-        if (!fsContainer) enterFullscreen();
-        switchEpisode(delta);
       });
       return true;
     }
@@ -1173,6 +1292,13 @@
     if (data.type === FS_MESSAGE) {
       if (!fromPlayer(e.source)) return;
       data.action === 'exit' ? exitFullscreen() : toggleFullscreen();
+      return;
+    }
+
+    if (data.type === CONTAINER_FS_MESSAGE) {
+      if (!fromPlayer(e.source)) return;
+      if (data.action === 'query') e.source.postMessage({ type: CONTAINER_FS_MESSAGE, on: containerFs }, '*');
+      else if (data.action === 'exit' && containerFs) exitAllNativeFullscreen();
       return;
     }
 
