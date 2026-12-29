@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         AniList Tinder
 // @namespace    local
-// @version      1.0
+// @version      1.1
 // @description  Поиск аниме на AniList по одной карточке, как в Тиндере: обложка, описание и кнопки «Дроп», «Пауза», «Отложить», «Смотрю», «План». Берёт текущую выдачу с её фильтрами, тайтлы из своего списка пропускает; отложенные идут в конец.
 // @match        *://anilist.co/*
 // @run-at       document-start
@@ -21,10 +21,12 @@
   const SEQUEL = 'tm-sequel';
   const SEQUEL_WAIT = 'tm-sequel-wait';
 
-  // Порядок = порядок кнопок. dir — куда улетает карточка.
+  // Порядок = порядок кнопок. dir — куда улетает карточка. hint — кнопка пульта
+  // (G20S через input-remapper: ⏯ и OK = Space, ⏮/⏭ = Ctrl+←/→, Back = F):
+  // за компом жмут мышью, подписи нужны с дивана.
   const ACTIONS = [
     { id: 'DROPPED', text: 'Дроп', key: 'ArrowLeft', hint: '←', color: 'red', dir: [-1, 0] },
-    { id: 'PAUSED', text: 'Пауза', key: 'KeyP', hint: 'P', color: 'yellow', dir: [-1, 0] },
+    { id: 'PAUSED', text: 'Пауза', key: 'Space', hint: '⏯', color: 'yellow', dir: [-1, 0] },
     { id: 'LATER', text: 'Отложить', key: 'ArrowDown', hint: '↓', color: 'text-light', dir: [0, 1] },
     { id: 'CURRENT', text: 'Смотрю', key: 'ArrowUp', hint: '↑', color: 'green', dir: [0, -1] },
     { id: 'PLANNING', text: 'План', key: 'ArrowRight', hint: '→', color: 'blue', dir: [1, 0] },
@@ -49,7 +51,7 @@
     .tm-swipe .sw-top { display: flex; align-items: center; gap: 10px; width: 100%; max-width: 1040px; font-size: 13px; }
     .tm-swipe .sw-count { flex: 1; color: rgb(var(--color-text-light)); }
     .tm-swipe .sw-top button {
-      padding: 8px 12px; border-radius: 6px; background: rgb(var(--color-foreground)); color: rgb(var(--color-text)); font-size: 13px;
+      display: flex; align-items: center; gap: 9px; padding: 8px 12px; border-radius: 6px; background: rgb(var(--color-foreground)); color: rgb(var(--color-text)); font-size: 13px;
     }
     .tm-swipe .sw-top button:hover:not(:disabled) { color: rgb(var(--color-blue)); }
     .tm-swipe button:disabled { opacity: 0.4; cursor: default; }
@@ -75,7 +77,10 @@
       background: rgb(var(--color-foreground)); color: rgb(var(--sw)); font-size: 15px; font-weight: 700; box-shadow: inset 0 0 0 2px rgba(var(--sw), 0.55);
     }
     .tm-swipe .sw-actions button:hover:not(:disabled) { background: rgba(var(--sw), 0.18); }
-    .tm-swipe kbd { font: 600 12px/1 Overpass, sans-serif; opacity: 0.65; }
+    .tm-swipe kbd {
+      min-width: 14px; padding: 5px 7px; border-radius: 5px; text-align: center;
+      background: rgba(var(--color-text), 0.22); color: inherit; font: 700 18px/1 Overpass, sans-serif;
+    }
     .tm-swipe .sw-error { padding: 9px 14px; border-radius: 6px; font-size: 14px; background: rgba(var(--color-red), 0.18); }
     .tm-swipe .sw-error:empty { display: none; }
     @media (max-width: 760px) {
@@ -310,7 +315,7 @@
   function renderTop() {
     const n = Object.keys(readLater()).length;
     ui.count.textContent = (onlyLater ? 'Отложенные' : 'Поиск') + (decided.size ? ' · разобрано ' + decided.size : '');
-    ui.later.textContent = onlyLater ? 'Назад к поиску' : 'Отложенные: ' + n;
+    ui.later.firstChild.textContent = onlyLater ? 'Назад к поиску' : 'Отложенные: ' + n;
     ui.later.disabled = !onlyLater && !n;
     ui.undo.disabled = !history.length;
   }
@@ -445,27 +450,27 @@
 
     const root = el('div', 'tm-swipe');
     const top = el('div', 'sw-top');
-    const button = (text, title, fn) => {
-      const b = el('button', '', text);
+    const button = (text, title, fn, hint) => {
+      const b = el('button');
       b.type = 'button';
-      b.title = title;
+      if (title) b.title = title;
+      b.append(el('span', '', text), el('kbd', '', hint));
       b.addEventListener('click', fn);
       return b;
     };
     ui = {
       root,
       count: el('div', 'sw-count'),
-      undo: button('↶ Вернуть', 'Отменить последнее действие (Backspace)', undo),
-      later: button('', 'Посмотреть только отложенные', toggleLater),
+      undo: button('Вернуть', 'Отменить последнее действие', undo, '⏮'),
+      later: button('', 'Посмотреть только отложенные', toggleLater, '⏭'),
       stage: el('div', 'sw-stage'),
       error: el('div', 'sw-error'),
       actions: el('div', 'sw-actions'),
     };
-    top.append(ui.count, ui.undo, ui.later, button('✕', 'Закрыть (Esc)', close));
+    top.append(ui.count, ui.undo, ui.later, button('Закрыть', 'Закрыть', close, 'Back'));
     for (const a of ACTIONS) {
-      const b = button(a.text, '', () => act(a));
+      const b = button(a.text, '', () => act(a), a.hint);
       b.style.setProperty('--sw', `var(--color-${a.color})`);
-      b.append(el('kbd', '', a.hint));
       ui.actions.append(b);
     }
     root.append(top, ui.stage, ui.error, ui.actions);
@@ -497,9 +502,14 @@
   window.addEventListener(
     'keydown',
     (e) => {
-      if (!ui || e.ctrlKey || e.altKey || e.metaKey) return;
-      const action = ACTIONS.find((a) => a.key === e.code);
-      const fn = action ? () => act(action) : e.code === 'Escape' ? close : e.code === 'Backspace' ? undo : null;
+      // Shift+↑/↓ — кнопки 1 и 4 пульта (размер субтитров), не «Смотрю»/«Отложить».
+      if (!ui || e.altKey || e.metaKey || e.shiftKey) return;
+      let fn = null;
+      if (e.ctrlKey) fn = { ArrowLeft: undo, ArrowRight: () => ui.later.disabled || toggleLater() }[e.code];
+      else {
+        const action = ACTIONS.find((a) => a.key === e.code || (e.code === 'KeyP' && a.id === 'PAUSED'));
+        fn = action ? () => act(action) : { Escape: close, KeyF: close, Backspace: undo }[e.code];
+      }
       if (!fn) return;
       e.preventDefault();
       e.stopImmediatePropagation();
