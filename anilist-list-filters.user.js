@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AniList List Filters
 // @namespace    local
-// @version      1.6
-// @description  Список аниме/манги AniList: фильтры не колонкой слева, а компактной панелью сверху (поиск, вкладки списков, «Finished», «Advanced» и сортировка иконками; остальное — за «Advanced»), список — на всю ширину. В поиске — кнопки «Только первые части» (прячет сиквелы и спиноффы) и «Hide My Anime».
+// @version      1.7
+// @description  Список аниме/манги AniList: фильтры не колонкой слева, а компактной панелью сверху (поиск, вкладки списков, «Finished», «Advanced» и сортировка иконками; остальное — за «Advanced»), список — на всю ширину. В поиске — кнопки «Только первые части» (прячет сиквелы и спиноффы), «Hide My Anime» и «Finished».
 // @match        *://anilist.co/*
 // @run-at       document-start
 // @grant        none
@@ -530,15 +530,16 @@
   // updateRoute — применить их, scrollHandler — догрузка следующей страницы.
   const searchVm = () => document.querySelector('.page-content > .search')?.__vue__;
   const hideMineKey = (vm) => (/\/manga/.test(vm.$route.path) ? 'hide my manga' : 'hide my anime');
+  const statusKey = (vm) => (/\/manga/.test(vm.$route.path) ? 'publishing status' : 'airing status');
 
-  // Тот же фильтр, что «Hide My Anime» в меню сайта. Меняем его действием
+  // Фильтры самого сайта («Hide My Anime», Airing Status). Меняем их действием
   // сайта (как крестик на плашке фильтра): просто убрать ключ из адреса мало —
   // при переходе сайт только добавляет фильтры из query, но не снимает.
-  async function toggleMine() {
+  async function toggleSiteFilter(keyOf, value) {
     const vm = searchVm();
     if (!vm) return;
-    const name = hideMineKey(vm);
-    await vm.$store.dispatch('search/setActiveFilter', { name, value: vm.activeFilters[name] ? null : 'true' });
+    const name = keyOf(vm);
+    await vm.$store.dispatch('search/setActiveFilter', { name, value: String(vm.activeFilters[name]) === value ? null : value });
     vm.updateRoute();
   }
 
@@ -566,11 +567,12 @@
           } catch {}
           syncSearch();
         }),
-        makeToggle('Hide My Anime', 'Прятать то, что уже есть в моём списке (фильтр сайта)', toggleMine)
+        makeToggle('Hide My Anime', 'Прятать то, что уже есть в моём списке (фильтр сайта)', () => toggleSiteFilter(hideMineKey, 'true')),
+        makeToggle('Finished', 'Только завершённые: Airing Status = Finished (фильтр сайта)', () => toggleSiteFilter(statusKey, 'FINISHED'))
       );
     }
     if (after.nextElementSibling !== bar) after.after(bar);
-    const [first, mine] = bar.children;
+    const [first, mine, finished] = bar.children;
     const set = (label, checked) => label.firstChild.checked !== checked && (label.firstChild.checked = checked);
     const text = (el, t) => el.textContent !== t && (el.textContent = t);
     set(first, firstOnly);
@@ -578,6 +580,8 @@
     const key = hideMineKey(vm);
     set(mine, !!vm.activeFilters[key]);
     text(mine.querySelector('.tm-text'), key === 'hide my manga' ? 'Hide My Manga' : 'Hide My Anime');
+    // Выбран другой статус (Airing…) — галочка снята, клик заменит его.
+    set(finished, vm.activeFilters[statusKey(vm)] === 'FINISHED');
   }
 
   function syncSearch() {
