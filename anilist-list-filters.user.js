@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AniList List Filters
 // @namespace    local
-// @version      1.5
-// @description  Список аниме/манги AniList: фильтры не колонкой слева, а компактной панелью сверху (поиск, вкладки списков, «Finished», «Advanced» и сортировка иконками; остальное — за «Advanced»), список — на всю ширину.
+// @version      1.6
+// @description  Список аниме/манги AniList: фильтры не колонкой слева, а компактной панелью сверху (поиск, вкладки списков, «Finished», «Advanced» и сортировка иконками; остальное — за «Advanced»), список — на всю ширину. В поиске — кнопки «Только первые части» (прячет сиквелы и спиноффы) и «Hide My Anime».
 // @match        *://anilist.co/*
 // @run-at       document-start
 // @grant        none
@@ -391,6 +391,239 @@
     if (count.textContent !== (n ? String(n) : '')) count.textContent = n ? String(n) : '';
   }
 
+  // ==================== поиск: «Только первые части» и Hide My Anime (1.6) ====================
+  // Фильтра «не сиквел» в API AniList нет (аргументы Page.media сверены
+  // 2026-12-29) — прячем карточки сами, по связям тайтла.
+  // Не первая часть: есть PREQUEL или PARENT того же типа, вышедший РАНЬШЕ.
+  // Дата обязательна: у Атаки титанов, Jujutsu Kaisen, One Punch Man приквелы
+  // сняты позже сериала. Второй уровень — для «Слизь 2»: её приквел (OVA)
+  // вышел позже неё, а приквел приквела (1-й сезон) — раньше. Ремейки
+  // (ALTERNATIVE: два «Алхимика», два HUNTER×HUNTER) остаются оба.
+  // Пилот — OVA/спэшл/ваншот без своих приквелов — не в счёт: иначе прятались
+  // бы Haganai и Kami nomi (OVA «серия 0»), манга One Piece и Jujutsu Kaisen.
+  const BAR = 'tm-search-bar';
+  const FIRST_KEY = 'tm-anilist-first-parts';
+  const SEQ_CACHE = 'tm-anilist-sequel-cache';
+  const SEQ_TTL = 14 * 24 * 3600 * 1000; // связи и анонсы иногда правят
+  const HIDDEN = 'tm-sequel';
+  const WAITING = 'tm-sequel-wait';
+  const RETRY_MS = 60000;
+
+  const searchStyle = document.createElement('style');
+  searchStyle.id = 'tm-anilist-search-filters';
+  searchStyle.textContent = `
+    html:not(#tm) .search .media-card.${HIDDEN} { display: none; }
+    html:not(#tm) .search .media-card.${WAITING} { opacity: 0.15; }
+    .${BAR} { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 0 0 22px; }
+    .${BAR} label {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      height: 34px;
+      padding: 0 13px;
+      border-radius: 6px;
+      background: rgb(var(--color-foreground));
+      color: rgb(var(--color-text-lighter));
+      font-size: 1.3rem;
+      font-weight: 600;
+      white-space: nowrap;
+      cursor: pointer;
+      user-select: none;
+      transition: color 0.15s;
+    }
+    .${BAR} label:hover, .${BAR} label:has(input:checked) { color: rgb(var(--color-text)); }
+    .${BAR} input { position: absolute; opacity: 0; pointer-events: none; }
+    .${BAR} .tm-box {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 15px;
+      height: 15px;
+      border-radius: 4px;
+      background: rgba(var(--color-text-lighter), 0.25);
+      transition: background 0.15s;
+    }
+    .${BAR} .tm-box::after {
+      content: '';
+      width: 4px;
+      height: 8px;
+      margin-top: -2px;
+      border: solid rgb(var(--color-white));
+      border-width: 0 2px 2px 0;
+      transform: rotate(45deg);
+      opacity: 0;
+    }
+    .${BAR} label:has(input:checked) .tm-box { background: rgb(var(--color-blue)); }
+    .${BAR} label:has(input:checked) .tm-box::after { opacity: 1; }
+    .${BAR} label:has(input:focus-visible) { outline: 2px solid rgba(var(--color-blue), 0.6); outline-offset: 2px; }
+    .${BAR} .tm-count { font-weight: 500; opacity: 0.7; }
+    .${BAR} .tm-count:empty { display: none; }
+    @media (max-width: 1040px) { .${BAR} { padding: 0 20px; } }
+  `;
+  (document.head || document.documentElement).appendChild(searchStyle);
+
+  let firstOnly = false;
+  const isSequel = new Map(); // id -> true/false
+  const seqStored = {}; // id -> [0|1, когда узнали]
+  try {
+    firstOnly = localStorage.getItem(FIRST_KEY) === '1';
+    for (const [id, [v, at]] of Object.entries(JSON.parse(localStorage.getItem(SEQ_CACHE) || '{}'))) {
+      if (Date.now() - at > SEQ_TTL) continue;
+      seqStored[id] = [v, at];
+      isSequel.set(+id, !!v);
+    }
+  } catch {}
+
+  const dateKey = (m) => {
+    const d = m.startDate || {};
+    return (d.year || 9999) * 10000 + (d.month || 99) * 100 + (d.day || 99);
+  };
+  const PILOT = new Set(['OVA', 'SPECIAL', 'MUSIC', 'ONE_SHOT']);
+  function detectSequel(m) {
+    const before = (x) =>
+      (x.relations?.edges || []).map((e) => (e.node.type === m.type && (e.relationType === 'PREQUEL' || e.relationType === 'PARENT') ? e.node : null)).filter(Boolean);
+    const earlier = (n) => n.id !== m.id && dateKey(n) < dateKey(m);
+    return before(m).some((n) => {
+      const up = before(n);
+      return (earlier(n) && (up.length > 0 || !PILOT.has(n.format))) || up.some((k) => earlier(k) && !PILOT.has(k.format));
+    });
+  }
+
+  const seqQueue = new Set();
+  const seqFailed = new Map(); // id -> когда можно повторить
+  let seqTimer = 0;
+  async function loadSequels() {
+    const ids = [...seqQueue].slice(0, 50);
+    const node = 'id type format startDate{year month day}';
+    const edges = (inner) => `relations{edges{relationType(version:2) node{${node} ${inner}}}}`;
+    try {
+      const r = await fetch('https://graphql.anilist.co', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ query: `query($ids:[Int]){Page(perPage:50){media(id_in:$ids){${node} ${edges(edges(''))}}}}`, variables: { ids } }),
+      });
+      const media = (await r.json()).data?.Page?.media;
+      if (!media) throw new Error('HTTP ' + r.status);
+      const now = Date.now();
+      for (const id of ids) isSequel.set(id, false); // нет в ответе — показываем
+      for (const m of media) {
+        const v = detectSequel(m);
+        isSequel.set(m.id, v);
+        seqStored[m.id] = [v ? 1 : 0, now];
+      }
+      try {
+        localStorage.setItem(SEQ_CACHE, JSON.stringify(seqStored));
+      } catch {}
+    } catch (err) {
+      // Лимит API (429) или сеть: карточки показываем, повтор через минуту.
+      console.warn('[anilist-list-filters] связи', err);
+      for (const id of ids) seqFailed.set(id, Date.now() + RETRY_MS);
+      setTimeout(syncSearch, RETRY_MS + 100);
+    }
+    for (const id of ids) seqQueue.delete(id);
+    seqTimer = seqQueue.size ? setTimeout(loadSequels, 100) : 0;
+    syncSearch();
+  }
+
+  // Компонент страницы поиска: activeFilters — включённые фильтры сайта,
+  // updateRoute — применить их, scrollHandler — догрузка следующей страницы.
+  const searchVm = () => document.querySelector('.page-content > .search')?.__vue__;
+  const hideMineKey = (vm) => (/\/manga/.test(vm.$route.path) ? 'hide my manga' : 'hide my anime');
+
+  // Тот же фильтр, что «Hide My Anime» в меню сайта. Меняем его действием
+  // сайта (как крестик на плашке фильтра): просто убрать ключ из адреса мало —
+  // при переходе сайт только добавляет фильтры из query, но не снимает.
+  async function toggleMine() {
+    const vm = searchVm();
+    if (!vm) return;
+    const name = hideMineKey(vm);
+    await vm.$store.dispatch('search/setActiveFilter', { name, value: vm.activeFilters[name] ? null : 'true' });
+    vm.updateRoute();
+  }
+
+  function makeToggle(text, title, onChange) {
+    const label = document.createElement('label');
+    label.title = title;
+    label.innerHTML = '<input type="checkbox"><span class="tm-box"></span><span class="tm-text"></span><span class="tm-count"></span>';
+    label.querySelector('.tm-text').textContent = text;
+    label.firstChild.addEventListener('change', onChange);
+    return label;
+  }
+
+  function syncBar(vm, hidden) {
+    const after = document.querySelector('.search .primary-filters');
+    if (!after) return;
+    let bar = document.querySelector('.' + BAR);
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.className = BAR;
+      bar.append(
+        makeToggle('Только первые части', 'Прятать сиквелы, побочные истории и спиноффы: тайтлы, у которых есть приквел или основная часть, вышедшие раньше', (e) => {
+          firstOnly = e.target.checked;
+          try {
+            localStorage.setItem(FIRST_KEY, firstOnly ? '1' : '0');
+          } catch {}
+          syncSearch();
+        }),
+        makeToggle('Hide My Anime', 'Прятать то, что уже есть в моём списке (фильтр сайта)', toggleMine)
+      );
+    }
+    if (after.nextElementSibling !== bar) after.after(bar);
+    const [first, mine] = bar.children;
+    const set = (label, checked) => label.firstChild.checked !== checked && (label.firstChild.checked = checked);
+    const text = (el, t) => el.textContent !== t && (el.textContent = t);
+    set(first, firstOnly);
+    text(first.lastChild, firstOnly && hidden ? 'скрыто ' + hidden : '');
+    const key = hideMineKey(vm);
+    set(mine, !!vm.activeFilters[key]);
+    text(mine.querySelector('.tm-text'), key === 'hide my manga' ? 'Hide My Manga' : 'Hide My Anime');
+  }
+
+  function syncSearch() {
+    const vm = searchVm();
+    if (!vm) return;
+    let hidden = 0;
+    for (const card of document.querySelectorAll('.search .results > .media-card')) {
+      // Vue переиспользует карточки — классы сверяем с текущим тайтлом.
+      const id = card.__vue__?.media?.id;
+      const known = isSequel.get(id);
+      const hide = firstOnly && known === true;
+      let wait = false;
+      if (firstOnly && id && known === undefined && !(seqFailed.get(id) > Date.now())) {
+        wait = true;
+        seqQueue.add(id);
+      }
+      if (hide) hidden++;
+      if (card.classList.contains(HIDDEN) !== hide) card.classList.toggle(HIDDEN, hide);
+      if (card.classList.contains(WAITING) !== wait) card.classList.toggle(WAITING, wait);
+    }
+    if (seqQueue.size && !seqTimer) seqTimer = setTimeout(loadSequels, 50);
+    syncBar(vm, hidden);
+    fillPage(vm);
+  }
+
+  // Сайт грузит следующую страницу, когда .scroller появляется в окне. Если
+  // карточек после фильтра мало, он из окна и не уходит — догружаем сами тем
+  // же методом. Пауза сайта (vm.paused, каждые несколько страниц — кнопка)
+  // остаётся; пока связи не пришли, не торопимся.
+  let filling = false;
+  async function fillPage(vm) {
+    if (!firstOnly || filling || seqQueue.size || vm.displaySearchLanding || vm.loading || vm.complete || vm.paused) return;
+    const scroller = document.querySelector('.search .scroller');
+    if (!scroller || !vm.page || scroller.getBoundingClientRect().top > innerHeight + 300) return;
+    filling = true;
+    try {
+      await vm.scrollHandler();
+    } catch (err) {
+      console.warn('[anilist-list-filters] догрузка', err);
+    }
+    setTimeout(() => {
+      filling = false;
+      syncSearch();
+    }, 300);
+  }
+
   // SPA + Vue: пересчёт раз в кадр на любые мутации (смена значения
   // селекта меняет текст его input — это тоже мутация).
   let scheduled = false;
@@ -400,7 +633,9 @@
     requestAnimationFrame(() => {
       scheduled = false;
       sync();
+      syncSearch();
     });
   }).observe(document.documentElement, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['class', 'value'] });
   sync();
+  syncSearch();
 })();
