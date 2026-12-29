@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AniList ↔ AJ
 // @namespace    local
-// @version      1.3
-// @description  Привязка тайтлов AJ (otakujoy.fun / animejoy.ru) к AniList. На AniList запоминает 20 последних действий: страница тайтла, попап редактора записи, кнопка «AJ». На странице тайтла AJ без привязки — панель «Какой это тайтл на AniList?» с последними действиями (кроме уже привязанных к другим частям) и кнопкой «Назначить» (каждая часть франшизы привязывается отдельно). С привязкой — кнопка AniList с прогрессом из списка (N/M) и «↻» — переназначить. У привязанного тайтла кнопка «AJ» на AniList открывает его страницу на AJ, а не поиск. После входа в AniList (меню Tampermonkey) — строка AniList над сеткой серий: «✓ Отметить N» ставит прогресс до играющей серии, «+1» — следующая (сохранение через 3 с, как «+» в списке); прогресс AniList дублируется в отметки «просмотрено» на AJ.
+// @version      1.4
+// @description  Привязка тайтлов AJ (otakujoy.fun / animejoy.ru) к AniList. На AniList запоминает 20 последних действий: страница тайтла, попап редактора записи, кнопка «AJ». На странице тайтла AJ без привязки — панель «Какой это тайтл на AniList?» с последними действиями (кроме уже привязанных к другим частям) и кнопкой «Назначить» (каждая часть франшизы привязывается отдельно). С привязкой — кнопка AniList с прогрессом из списка (N/M) и «↻» — переназначить. У привязанного тайтла кнопка «AJ» на AniList открывает его страницу на AJ, а не поиск. После входа в AniList (меню Tampermonkey) — строка AniList над сеткой серий: «✓ Отметить N» ставит прогресс до играющей серии, «+1» — следующая (сохранение через 3 с, как «+» в списке); прогресс AniList дублируется в отметки «просмотрено» на AJ. В попапе редактора AniList — «Пауза + сиквелы» / «Дроп + сиквелы»: статус тайтлу и всем его сиквелам, побочным историям и спиноффам, которые уже есть в списке (Completed не трогает), с отменой и возвратом прежних статусов.
 // @match        *://anilist.co/*
 // @match        *://otakujoy.fun/*
 // @match        *://animejoy.ru/*
@@ -26,6 +26,8 @@
   //   recent: [{id, kind, t}] — свежие первыми, без повторов id, до RECENT_MAX
   //   map:    {<news_id AJ>: {id, t}} — привязка части AJ к тайтлу AniList
   //   user:   ник на AniList (из шапки сайта) — для прогресса из списка
+  //   cascades: {<id тайтла>: {status, t, items: [{id, title, from}]}} — что
+  //           сменила «Пауза/Дроп + сиквелы» (from: null — тайтла не было в списке)
   // С запасом: уже привязанные тайтлы панель пропускает, а показать надо 5.
   const RECENT_MAX = 20;
   const RECENT_SHOWN = 5;
@@ -53,7 +55,7 @@
     GM_setValue('token', '');
     GM_setValue('tokenExp', 0);
   }
-  GM_registerMenuCommand('Войти в AniList (отмечать серии)', login);
+  GM_registerMenuCommand('Войти в AniList (отмечать серии, менять статусы)', login);
   GM_registerMenuCommand('Выйти из AniList (забыть токен)', logout);
 
   // auth = true — с токеном, если он есть. Токен отклонён (отозван в
@@ -148,6 +150,7 @@
     // попап редактора записи .list-editor-wrap: id в его DOM нет, кроме имени
     // файла обложки — …/media/anime/cover/medium/bx199221-….jpg («b» без «x»
     // у старых), сверено на 40 тайтлах.
+    const cascade = initCascade();
     let lastPath = '';
     let lastEditor = '';
     function scan() {
@@ -168,6 +171,7 @@
       const key = m ? m[1] : '';
       if (key && key !== lastEditor) touch(key, 'editor');
       lastEditor = key;
+      if (key) cascade.placeRow(wrap, +key);
     }
 
     let scheduled = false;
@@ -180,6 +184,350 @@
       });
     }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['style'] });
     scan();
+  }
+
+  // ==================== AniList: пауза/дроп вместе с сиквелами (1.4) ====================
+  // Своего каскада у AniList нет. Граф связей обходим сами, только «вперёд»
+  // (приквелы и родитель не трогаются), статусы меняем одним
+  // UpdateMediaListEntries(ids — id записей списка, а не тайтлов).
+
+  function initCascade() {
+    const FOLLOW = new Set(['SEQUEL', 'SIDE_STORY', 'SPIN_OFF']);
+    const NAME = { CURRENT: 'Watching', PLANNING: 'Planning', COMPLETED: 'Completed', DROPPED: 'Dropped', PAUSED: 'Paused', REPEATING: 'Rewatching' };
+    // Какие статусы перебивает каскад. Completed и Rewatching — никогда.
+    const FROM = { PAUSED: ['CURRENT', 'PLANNING'], DROPPED: ['CURRENT', 'PLANNING', 'PAUSED'] };
+    // Лимит API — 30 запросов в минуту; Gundam 0079 (94 тайтла) укладывается.
+    const MAX_WALK = 12;
+    const TOAST_MS = 20000;
+
+    const style = document.createElement('style');
+    style.textContent = CASCADE_STYLES;
+    document.head.appendChild(style);
+
+    let busy = false;
+
+    async function ask(query, variables) {
+      const j = await gql(query, variables, true);
+      if (!j.data || (j.errors && j.errors.length)) throw new Error((j.errors && j.errors[0] && j.errors[0].message) || 'нет ответа AniList');
+      return j.data;
+    }
+    const chunks = (list, n) => Array.from({ length: Math.ceil(list.length / n) }, (_, i) => list.slice(i * n, i * n + n));
+
+    // Все тайтлы ветки: Map id → {id, title, format, …}, первый — сам тайтл.
+    // За запрос AniList отдаёт связи на два уровня, глубже — молча пусто
+    // (проверено 2026-12-29), поэтому идём волнами.
+    const INFO = 'id type format episodes seasonYear title{userPreferred}';
+    const WALK =
+      'query($ids:[Int]){Page(perPage:50){media(id_in:$ids){' + INFO +
+      ' relations{edges{relationType(version:2) node{' + INFO +
+      ' relations{edges{relationType(version:2) node{' + INFO + '}}}}}}}}}';
+    async function walk(root) {
+      const found = new Map([[root, null]]);
+      const expanded = new Set(); // чьи связи уже видели
+      let queue = [root];
+      for (let n = 0; queue.length; n++) {
+        if (n >= MAX_WALK) throw new Error('слишком большая франшиза, ничего не менял');
+        const batch = queue.slice(0, 50);
+        const page = (await ask(WALK, { ids: batch })).Page.media;
+        for (const id of batch) expanded.add(id);
+        const visit = (m) => {
+          found.set(m.id, m);
+          if (!m.relations) return;
+          expanded.add(m.id);
+          for (const e of m.relations.edges) if (e.node.type === 'ANIME' && FOLLOW.has(e.relationType)) visit(e.node);
+        };
+        page.forEach(visit);
+        queue = [...found.keys()].filter((id) => !expanded.has(id));
+      }
+      return found;
+    }
+
+    // Записи списка пользователя: Map id тайтла → {id записи, status, progress}.
+    async function loadEntries(ids) {
+      const out = new Map();
+      for (const part of chunks(ids, 50)) {
+        const d = await ask('query($ids:[Int]){Page(perPage:50){media(id_in:$ids){id mediaListEntry{id status progress}}}}', { ids: part });
+        for (const m of d.Page.media) if (m.mediaListEntry) out.set(m.id, m.mediaListEntry);
+      }
+      return out;
+    }
+
+    async function setStatus(entryIds, status) {
+      for (const ids of chunks(entryIds, 50)) {
+        await ask('mutation($ids:[Int],$status:MediaListStatus){UpdateMediaListEntries(ids:$ids,status:$status){id status}}', { ids, status });
+      }
+    }
+    async function addToList(ids, status) {
+      for (const part of chunks(ids, 10)) {
+        const body = part.map((id) => 'm' + id + ':SaveMediaListEntry(mediaId:' + +id + ',status:$status){id status}').join(' ');
+        await ask('mutation($status:MediaListStatus){' + body + '}', { status });
+      }
+    }
+
+    // ---------- что меняли: для «вернуть» ----------
+    const getRecord = (root) => GM_getValue('cascades', {})[root];
+    function putRecord(root, rec) {
+      const all = GM_getValue('cascades', {});
+      if (rec && rec.items.length) all[root] = rec;
+      else delete all[root];
+      GM_setValue('cascades', all);
+    }
+
+    // Вернуть прежние статусы. Тайтлы, у которых статус с тех пор поменяли
+    // вручную, не трогаем; добавленные нами удаляем, только если в них ничего
+    // не отмечено.
+    async function restore(items, status) {
+      const now = await loadEntries(items.map((x) => x.id));
+      const groups = new Map();
+      let n = 0;
+      for (const x of items) {
+        const e = now.get(x.id);
+        if (!e || e.status !== status) continue;
+        if (x.from) groups.set(x.from, [...(groups.get(x.from) || []), e.id]);
+        else if (!e.progress) {
+          await ask('mutation($id:Int){DeleteMediaListEntry(id:$id){deleted}}', { id: e.id });
+          n++;
+        }
+      }
+      for (const [from, ids] of groups) {
+        await setStatus(ids, from);
+        n += ids.length;
+      }
+      return n;
+    }
+
+    // ---------- действие ----------
+    // Общая обёртка: одно действие за раз, без токена — вход, ошибка — плашкой.
+    async function run(label, fn) {
+      if (busy) return;
+      if (!getToken()) {
+        toast('Чтобы менять статусы, нужен вход в AniList', [['Войти', login]]);
+        return;
+      }
+      busy = true;
+      toast(label, [], { sticky: true });
+      try {
+        await fn();
+      } catch (e) {
+        console.warn('[AniList ↔ AJ]', e);
+        toast('Не вышло: ' + (e.message || e), getToken() ? [] : [['Войти', login]], { error: true });
+      }
+      busy = false;
+    }
+
+    // Открытый попап держит старый статус: «Save» в нём вернул бы его обратно.
+    function closeEditor(root) {
+      const wrap = document.querySelector('.list-editor-wrap');
+      if (wrap && getComputedStyle(wrap).display !== 'none' && wrap.querySelector('.alc-row')?.dataset.id === String(root)) {
+        wrap.querySelector('.el-dialog__headerbtn')?.click();
+      }
+    }
+
+    const apply = (root, status) =>
+      run('Ищу сиквелы и спиноффы…', async () => {
+        const found = await walk(root);
+        const entries = await loadEntries([...found.keys()]);
+        const title = (id) => found.get(id)?.title.userPreferred || 'AniList #' + id;
+        const change = [];
+        const missing = [];
+        let kept = 0;
+        for (const id of found.keys()) {
+          const e = entries.get(id);
+          // Сам тайтл — явный клик: и из Dropped в Paused, и если его не было в
+          // списке. Но Completed остаётся (досмотрел сезон, дальше не хочу).
+          const ok = id === root ? !e || !['COMPLETED', 'REPEATING', status].includes(e.status) : e && FROM[status].includes(e.status);
+          if (ok) change.push({ id, title: title(id), from: e ? e.status : null });
+          else if (!e) missing.push({ id, title: title(id), meta: metaOf(found.get(id)) });
+          else if (e.status !== status) kept++;
+        }
+
+        const before = getRecord(root);
+        const op = { root, status, before, items: [], missing, kept };
+        let error = null;
+        try {
+          const listed = change.filter((x) => x.from);
+          if (listed.length) await setStatus(listed.map((x) => entries.get(x.id).id), status);
+          op.items.push(...listed);
+          const added = change.filter((x) => !x.from);
+          if (added.length) await addToList(added.map((x) => x.id), status);
+          op.items.push(...added);
+        } catch (e) {
+          if (!op.items.length) throw e;
+          error = e;
+        }
+        saveOp(op);
+        closeEditor(root);
+        showOp(op, error);
+      });
+
+    // Пауза, а потом дроп той же ветки: «Отменить» — на шаг назад, а
+    // «Вернуть ветку» из попапа — к статусам до паузы.
+    function saveOp(op) {
+      const old = new Map(op.before ? op.before.items.map((x) => [x.id, x]) : []);
+      const items = op.items.map((x) => {
+        const o = old.get(x.id);
+        return o && x.from === op.before.status ? { ...x, from: o.from } : x;
+      });
+      // Повторный клик (догнать новые сиквелы): прежние записи не теряем.
+      if (op.before && op.before.status === op.status) {
+        const ids = new Set(items.map((x) => x.id));
+        items.push(...op.before.items.filter((x) => !ids.has(x.id)));
+      }
+      if (items.length) putRecord(op.root, { status: op.status, t: Date.now(), items });
+    }
+
+    const undo = (op, items) =>
+      run('Возвращаю…', async () => {
+        const n = await restore(items, op.status);
+        op.items = op.items.filter((x) => !items.includes(x));
+        if (op.items.length) {
+          putRecord(op.root, op.before);
+          saveOp(op);
+          showOp(op, null, true);
+        } else {
+          putRecord(op.root, op.before);
+          toast('Вернул как было: ' + n, reloadBtn());
+        }
+      });
+
+    const restoreRecord = (root, withRoot) =>
+      run('Возвращаю…', async () => {
+        const rec = getRecord(root);
+        if (!rec) throw new Error('нечего возвращать');
+        const n = await restore(withRoot ? rec.items : rec.items.filter((x) => x.id !== root), rec.status);
+        putRecord(root, null);
+        if (withRoot) closeEditor(root);
+        toast(n ? 'Вернул прежние статусы: ' + n : 'Возвращать нечего: статусы уже другие', n ? reloadBtn() : []);
+      });
+
+    const addMissing = (op, list) =>
+      run('Добавляю…', async () => {
+        await addToList(list.map((x) => x.id), op.status);
+        op.items.push(...list.map((x) => ({ id: x.id, title: x.title, from: null })));
+        op.missing = op.missing.filter((x) => !list.includes(x));
+        saveOp(op);
+        showOp(op, null, true);
+      });
+
+    // ---------- плашка ----------
+    // Страница списка о записи через API не знает (данные во Vuex сайта, из
+    // песочницы не достать) — обновить можно только перезагрузкой.
+    const reloadBtn = () => (/^\/(user\/[^/]+\/animelist|anime\/|home)/.test(location.pathname) ? [['Обновить страницу', () => location.reload()]] : []);
+
+    let box = null;
+    let timer = 0;
+    function toast(text, actions, { sticky, error, body } = {}) {
+      clearTimeout(timer);
+      if (!box || !box.isConnected) {
+        box = el('div', { class: 'alc-toast', role: 'status' });
+        document.body.append(box);
+      }
+      const close = () => {
+        clearTimeout(timer);
+        box.remove();
+      };
+      box.classList.toggle('alc-err', !!error);
+      const bar = el('div', { class: 'alc-bar' }, el('span', { class: 'alc-text', text }));
+      for (const [label, fn] of actions) bar.append(button('alc-btn', label, label, fn));
+      bar.append(button('alc-x', '✕', 'Закрыть', close));
+      box.replaceChildren(bar, ...(body ? [body] : []));
+      if (sticky || body) return;
+      const arm = () => (timer = setTimeout(close, TOAST_MS));
+      box.onmouseenter = () => clearTimeout(timer);
+      box.onmouseleave = () => {
+        clearTimeout(timer);
+        if (!busy && !box.querySelector('.alc-list')) arm();
+      };
+      arm();
+    }
+
+    function showOp(op, error, open) {
+      const rootChanged = op.items.some((x) => x.id === op.root);
+      const more = op.items.length - (rootChanged ? 1 : 0);
+      let text = NAME[op.status] + ': ';
+      if (!op.items.length) text = 'Менять нечего: в списке нет подходящих частей';
+      else if (rootChanged) text += more ? 'тайтл и ещё ' + more : 'только этот тайтл';
+      else text += 'сиквелов и спиноффов — ' + more;
+      if (error) text += ' · не всё: ' + error.message;
+      const actions = [];
+      if (op.items.length) actions.push(['Отменить', () => undo(op, op.items.slice())]);
+      if (op.items.length || op.missing.length) actions.push([open ? 'Скрыть' : 'Показать', () => showOp(op, error, !open)]);
+      if (op.items.length) actions.push(...reloadBtn());
+      toast(text, actions, { error: !!error, body: open && opList(op) });
+    }
+
+    function opList(op) {
+      const list = el('div', { class: 'alc-list' });
+      const name = (x) => el('a', { class: 'alc-name', text: x.title, href: '/anime/' + x.id + '/', target: '_blank', rel: 'noopener' });
+      for (const x of op.items) {
+        list.append(
+          el('div', { class: 'alc-item' }, name(x), el('span', { class: 'alc-meta', text: x.from ? 'был ' + NAME[x.from] : 'добавлен' }), button('alc-btn', 'Вернуть', 'Вернуть как было', () => undo(op, [x])))
+        );
+      }
+      if (op.kept) list.append(el('div', { class: 'alc-meta', text: 'Не тронуто (Completed и другие): ' + op.kept }));
+      if (op.missing.length) {
+        const picked = new Set();
+        const add = button('alc-btn', '', '', () => picked.size && addMissing(op, [...picked]));
+        const label = () => {
+          add.textContent = add.title = 'Добавить в ' + NAME[op.status] + ': ' + picked.size;
+          add.setAttribute('aria-label', add.title);
+          add.disabled = !picked.size;
+        };
+        label();
+        list.append(el('div', { class: 'alc-sub' }, el('span', { text: 'Нет в списке: ' + op.missing.length }), add));
+        for (const x of op.missing) {
+          const check = el('input', { type: 'checkbox', 'aria-label': x.title });
+          check.addEventListener('change', () => {
+            if (check.checked) picked.add(x);
+            else picked.delete(x);
+            label();
+          });
+          list.append(el('div', { class: 'alc-item' }, check, name(x), el('span', { class: 'alc-meta', text: x.meta })));
+        }
+      }
+      return list;
+    }
+    const metaOf = (x) => (x ? [(x.format || '').replace('_', ' '), x.seasonYear, x.episodes && x.episodes + ' эп.'].filter(Boolean).join(' · ') : '');
+
+    // ---------- кнопки в попапе редактора ----------
+    // .body-wrap: над полями справа пустая полоса ~70px (слева в неё заходит
+    // обложка) — строка absolute, раскладку сайта не двигает. Попап у сайта
+    // один и живёт в DOM спрятанным, id сверяется на каждой мутации.
+    function placeRow(wrap, id) {
+      const host = wrap.querySelector('.list-editor .body-wrap');
+      if (!host) return;
+      const rec = getRecord(id);
+      const key = id + ':' + (rec ? rec.t : 0);
+      let row = host.querySelector('.alc-row');
+      if (row && row.dataset.key === key) return;
+      if (row) row.remove();
+      row = el('div', { class: 'alc-row', 'data-key': key, 'data-id': id });
+      if (rec) row.append(button('alc-btn', 'Вернуть ветку', 'Вернуть прежние статусы: ' + rec.items.map((x) => x.title).join(', '), () => restoreRecord(id, true)));
+      const what = ' — этот тайтл и все его сиквелы, побочные истории и спиноффы из списка (Completed не трогает)';
+      row.append(
+        button('alc-btn alc-pause', 'Пауза + сиквелы', 'Paused' + what, () => apply(id, 'PAUSED')),
+        button('alc-btn alc-drop', 'Дроп + сиквелы', 'Dropped' + what, () => apply(id, 'DROPPED'))
+      );
+      host.prepend(row);
+    }
+
+    // Снял тайтл с паузы/дропа обычным Save — предложить вернуть и остальных.
+    document.addEventListener(
+      'click',
+      (e) => {
+        const save = e.target.closest && e.target.closest('.list-editor .save-btn');
+        if (!save) return;
+        const editor = save.closest('.list-editor');
+        const id = +(editor.querySelector('.alc-row')?.dataset.id || 0);
+        const rec = id && getRecord(id);
+        if (!rec || !/^(Watching|Rewatching|Planning|Plan to watch)$/i.test(editor.querySelector('.form.status input')?.value || '')) return;
+        const n = rec.items.filter((x) => x.id !== id).length;
+        if (n) toast('Вернуть прежние статусы сиквелам и спиноффам? Их ' + n, [['Вернуть', () => restoreRecord(id, false)]]);
+      },
+      true
+    );
+
+    return { placeRow };
   }
 
   // ==================== AJ: привязка и кнопка ====================
@@ -668,6 +1016,32 @@
 .alj-assign { flex: none; background: var(--ac); border-color: var(--ac); color: #fff; }
 .alj-assign:hover { background: #7350ff; }
 .alj-curmark { flex: none; padding: 0 8px; color: #cdc1ff; font-size: 12px; font-weight: 600; }
+`;
+
+  // Кнопки в попапе AniList и плашка — на переменных темы сайта. z-index
+  // плашки выше el-dialog (у Element он растёт с 2000).
+  const CASCADE_STYLES = `
+.list-editor .body-wrap { position: relative; }
+.alc-row { position: absolute; top: 18px; right: 50px; display: flex; gap: 8px; }
+@media (max-width: 760px) { .alc-row { position: static; flex-wrap: wrap; justify-content: flex-end; padding: 12px 20px 0 130px; } }
+.alc-btn { appearance: none; flex: none; height: 30px; padding: 0 12px; border: 0; border-radius: 4px; background: rgb(var(--color-background)); color: rgb(var(--color-text)); font: 600 12.5px/1 Overpass, Roboto, sans-serif; white-space: nowrap; cursor: pointer; }
+.alc-btn:hover { color: rgb(var(--color-blue)); }
+.alc-btn:disabled { opacity: .5; cursor: default; color: rgb(var(--color-text)); }
+.alc-drop { color: rgb(var(--color-red)); }
+.alc-drop:hover { background: rgb(var(--color-red)); color: #fff; }
+.alc-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 100000; box-sizing: border-box; width: max-content; max-width: min(720px, calc(100vw - 32px)); padding: 10px 12px; border-radius: 8px; background: rgb(var(--color-foreground)); color: rgb(var(--color-text)); box-shadow: 0 10px 40px rgba(0, 0, 0, .6), 0 0 0 1px rgba(128, 144, 170, .25); font: 500 14px/1.35 Roboto, sans-serif; }
+.alc-toast * { box-sizing: border-box; }
+.alc-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.alc-text { flex: 1 1 auto; margin: 0 8px 0 4px; }
+.alc-err .alc-text { color: rgb(var(--color-red)); }
+.alc-x { appearance: none; width: 28px; height: 28px; padding: 0; border: 0; background: none; color: inherit; opacity: .6; cursor: pointer; }
+.alc-x:hover { opacity: 1; }
+.alc-list { max-height: min(50vh, 420px); margin-top: 10px; overflow: auto; overscroll-behavior: contain; }
+.alc-item { display: flex; align-items: center; gap: 10px; min-height: 34px; padding: 2px 4px; }
+.alc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: inherit; }
+.alc-name:hover { color: rgb(var(--color-blue)); }
+.alc-meta { flex: none; padding: 0 4px; font-size: 12px; opacity: .7; }
+.alc-sub { display: flex; align-items: center; justify-content: space-between; margin: 8px 4px 4px; font-weight: 700; }
 `;
 
   // Запуск — в самом конце: STYLES и прочие const выше уже объявлены (TDZ).
