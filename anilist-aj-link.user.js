@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AniList ↔ AJ
 // @namespace    local
-// @version      1.4
-// @description  Привязка тайтлов AJ (otakujoy.fun / animejoy.ru) к AniList. На AniList запоминает 20 последних действий: страница тайтла, попап редактора записи, кнопка «AJ». На странице тайтла AJ без привязки — панель «Какой это тайтл на AniList?» с последними действиями (кроме уже привязанных к другим частям) и кнопкой «Назначить» (каждая часть франшизы привязывается отдельно). С привязкой — кнопка AniList с прогрессом из списка (N/M) и «↻» — переназначить. У привязанного тайтла кнопка «AJ» на AniList открывает его страницу на AJ, а не поиск. После входа в AniList (меню Tampermonkey) — строка AniList над сеткой серий: «✓ Отметить N» ставит прогресс до играющей серии, «+1» — следующая (сохранение через 3 с, как «+» в списке); прогресс AniList дублируется в отметки «просмотрено» на AJ. В попапе редактора AniList — «Пауза + сиквелы» / «Дроп + сиквелы»: статус тайтлу и всем его сиквелам, побочным историям и спиноффам, которые уже есть в списке (Completed не трогает), с отменой и возвратом прежних статусов.
+// @version      1.5
+// @description  Привязка тайтлов AJ (otakujoy.fun / animejoy.ru) к AniList. На AniList запоминает 20 последних действий: страница тайтла, попап редактора записи, кнопка «AJ». На странице тайтла AJ без привязки — панель «Какой это тайтл на AniList?» с последними действиями (кроме уже привязанных к другим частям) и кнопкой «Назначить» (каждая часть франшизы привязывается отдельно). С привязкой — кнопка AniList с прогрессом из списка (N/M) и «↻» — переназначить. У привязанного тайтла кнопка «AJ» на AniList открывает его страницу на AJ, а не поиск. После входа в AniList (меню Tampermonkey) — строка AniList над сеткой серий: «✓ Отметить N» ставит прогресс до играющей серии, «+1» — следующая (сохранение через 3 с, как «+» в списке); прогресс AniList дублируется в отметки «просмотрено» на AJ. В попапе редактора AniList — «Пауза + сиквелы» / «Дроп + сиквелы»: статус тайтлу и всем его сиквелам, побочным историям и спиноффам, даже если их ещё нет в списке (Completed не трогает), с отменой и возвратом прежних статусов.
 // @match        *://anilist.co/*
 // @match        *://otakujoy.fun/*
 // @match        *://animejoy.ru/*
@@ -198,6 +198,9 @@
     const FROM = { PAUSED: ['CURRENT', 'PLANNING'], DROPPED: ['CURRENT', 'PLANNING', 'PAUSED'] };
     // Лимит API — 30 запросов в минуту; Gundam 0079 (94 тайтла) укладывается.
     const MAX_WALK = 12;
+    // Частей без статуса до стольки — ставим сразу (1.5), больше (Gundam) —
+    // только по кнопке «Добавить все N».
+    const AUTO_ADD = 20;
     const TOAST_MS = 20000;
 
     const style = document.createElement('style');
@@ -257,12 +260,19 @@
         await ask('mutation($ids:[Int],$status:MediaListStatus){UpdateMediaListEntries(ids:$ids,status:$status){id status}}', { ids, status });
       }
     }
-    async function addToList(ids, status) {
+    // Одинаковая мутация для многих id — алиасами, по 10 за запрос. onDone
+    // получает id, которые прошли: при ошибке посередине их надо запомнить.
+    async function each(ids, args, field, variables, onDone) {
       for (const part of chunks(ids, 10)) {
-        const body = part.map((id) => 'm' + id + ':SaveMediaListEntry(mediaId:' + +id + ',status:$status){id status}').join(' ');
-        await ask('mutation($status:MediaListStatus){' + body + '}', { status });
+        const body = part.map((id) => 'm' + +id + ':' + field(+id)).join(' ');
+        const j = await gql('mutation' + args + '{' + body + '}', variables, true);
+        onDone(part.filter((id) => j.data && j.data['m' + +id]));
+        if (!j.data || (j.errors && j.errors.length)) throw new Error((j.errors && j.errors[0] && j.errors[0].message) || 'нет ответа AniList');
       }
     }
+    const addToList = (ids, status, onDone) =>
+      each(ids, '($status:MediaListStatus)', (id) => 'SaveMediaListEntry(mediaId:' + id + ',status:$status){id status}', { status }, onDone);
+    const removeFromList = (entryIds, onDone) => each(entryIds, '', (id) => 'DeleteMediaListEntry(id:' + id + '){deleted}', {}, onDone);
 
     // ---------- что меняли: для «вернуть» ----------
     const getRecord = (root) => GM_getValue('cascades', {})[root];
@@ -279,20 +289,19 @@
     async function restore(items, status) {
       const now = await loadEntries(items.map((x) => x.id));
       const groups = new Map();
+      const extra = [];
       let n = 0;
       for (const x of items) {
         const e = now.get(x.id);
         if (!e || e.status !== status) continue;
         if (x.from) groups.set(x.from, [...(groups.get(x.from) || []), e.id]);
-        else if (!e.progress) {
-          await ask('mutation($id:Int){DeleteMediaListEntry(id:$id){deleted}}', { id: e.id });
-          n++;
-        }
+        else if (!e.progress) extra.push(e.id);
       }
       for (const [from, ids] of groups) {
         await setStatus(ids, from);
         n += ids.length;
       }
+      if (extra.length) await removeFromList(extra, (done) => (n += done.length));
       return n;
     }
 
@@ -340,6 +349,7 @@
           else if (!e) missing.push({ id, title: title(id), meta: metaOf(found.get(id)) });
           else if (e.status !== status) kept++;
         }
+        if (missing.length <= AUTO_ADD) change.push(...missing.splice(0).map((x) => ({ id: x.id, title: x.title, from: null })));
 
         const before = getRecord(root);
         const op = { root, status, before, items: [], missing, kept };
@@ -349,8 +359,7 @@
           if (listed.length) await setStatus(listed.map((x) => entries.get(x.id).id), status);
           op.items.push(...listed);
           const added = change.filter((x) => !x.from);
-          if (added.length) await addToList(added.map((x) => x.id), status);
-          op.items.push(...added);
+          if (added.length) await addToList(added.map((x) => x.id), status, (done) => op.items.push(...added.filter((x) => done.includes(x.id))));
         } catch (e) {
           if (!op.items.length) throw e;
           error = e;
@@ -402,11 +411,17 @@
 
     const addMissing = (op, list) =>
       run('Добавляю…', async () => {
-        await addToList(list.map((x) => x.id), op.status);
-        op.items.push(...list.map((x) => ({ id: x.id, title: x.title, from: null })));
-        op.missing = op.missing.filter((x) => !list.includes(x));
+        let error = null;
+        try {
+          await addToList(list.map((x) => x.id), op.status, (done) => {
+            op.items.push(...list.filter((x) => done.includes(x.id)).map((x) => ({ id: x.id, title: x.title, from: null })));
+            op.missing = op.missing.filter((x) => !done.includes(x.id));
+          });
+        } catch (e) {
+          error = e;
+        }
         saveOp(op);
-        showOp(op, null, true);
+        showOp(op, error, true);
       });
 
     // ---------- плашка ----------
@@ -445,12 +460,13 @@
       const rootChanged = op.items.some((x) => x.id === op.root);
       const more = op.items.length - (rootChanged ? 1 : 0);
       let text = NAME[op.status] + ': ';
-      if (!op.items.length) text = 'Менять нечего: в списке нет подходящих частей';
+      if (!op.items.length) text = op.missing.length ? 'Без статуса частей: ' + op.missing.length : 'Менять нечего: у всей ветки статус уже стоит';
       else if (rootChanged) text += more ? 'тайтл и ещё ' + more : 'только этот тайтл';
       else text += 'сиквелов и спиноффов — ' + more;
       if (error) text += ' · не всё: ' + error.message;
       const actions = [];
       if (op.items.length) actions.push(['Отменить', () => undo(op, op.items.slice())]);
+      if (op.missing.length) actions.push(['Добавить все ' + op.missing.length, () => addMissing(op, op.missing.slice())]);
       if (op.items.length || op.missing.length) actions.push([open ? 'Скрыть' : 'Показать', () => showOp(op, error, !open)]);
       if (op.items.length) actions.push(...reloadBtn());
       toast(text, actions, { error: !!error, body: open && opList(op) });
@@ -503,7 +519,7 @@
       if (row) row.remove();
       row = el('div', { class: 'alc-row', 'data-key': key, 'data-id': id });
       if (rec) row.append(button('alc-btn', 'Вернуть ветку', 'Вернуть прежние статусы: ' + rec.items.map((x) => x.title).join(', '), () => restoreRecord(id, true)));
-      const what = ' — этот тайтл и все его сиквелы, побочные истории и спиноффы из списка (Completed не трогает)';
+      const what = ' — этот тайтл и все его сиквелы, побочные истории и спиноффы, даже без статуса (Completed не трогает)';
       row.append(
         button('alc-btn alc-pause', 'Пауза + сиквелы', 'Paused' + what, () => apply(id, 'PAUSED')),
         button('alc-btn alc-drop', 'Дроп + сиквелы', 'Dropped' + what, () => apply(id, 'DROPPED'))
