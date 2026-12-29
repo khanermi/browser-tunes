@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         AniList → AJ
 // @namespace    local
-// @version      1.1
-// @description  Кнопка «AJ» — поиск тайтла на otakujoy.fun (AnimeJoy): колонка справа в списке аниме (вид строками), кнопка над «…» на обложке (вид карточками) и кнопка под обложкой на странице тайтла. Открывает в новой вкладке главную AJ с #al=<id AniList> — там animejoy-title-ui сам берёт ромадзи/английское название и ищет.
+// @version      1.2
+// @description  Кнопка «AJ» — поиск тайтла на otakujoy.fun (AnimeJoy): колонка справа в списке аниме (вид строками), кнопка над «…» на обложке (вид карточками и карточки поиска) и кнопка под обложкой на странице тайтла. Открывает в новой вкладке главную AJ с #al=<id AniList> — там animejoy-title-ui сам берёт ромадзи/английское название и ищет.
 // @match        *://anilist.co/*
 // @run-at       document-idle
 // @grant        none
@@ -78,6 +78,31 @@
     .medialist.cards .entry-card .cover > .${CARD_BTN}:hover {
       filter: brightness(1.15);
     }
+    /* Поиск: обложка .media-card — сама ссылка, поэтому кнопка лежит рядом
+       с ней, в карточке. Для absolute-ребёнка грида grid-area задаёт
+       containing block — отступы считаются от обложки (первая строка). */
+    .media-card > .${CARD_BTN} {
+      position: absolute;
+      grid-area: 1 / 1 / 2 / 2;
+      right: 10px;
+      bottom: 46px;
+      z-index: 6; /* у .cover — 5 */
+      width: 30px;
+      height: 30px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 3px;
+      background: #7350ff;
+      color: #fff;
+      font-size: 1.2rem;
+      font-weight: 800;
+      letter-spacing: -0.03em;
+      opacity: 0;
+      transition: opacity 0.2s, filter 0.15s;
+    }
+    .media-card:hover > .${CARD_BTN} { opacity: 1; }
+    .media-card > .${CARD_BTN}:hover { filter: brightness(1.15); }
     .header .actions .${PAGE_BTN} {
       grid-column: 1 / -1;
       display: flex;
@@ -175,6 +200,25 @@
     }
   }
 
+  // Поиск: карточки-обложки (.chart и .table — другая разметка, без них).
+  function syncSearch() {
+    for (const card of document.querySelectorAll('.results:not(.chart):not(.table) > .media-card')) {
+      const link = card.querySelector(':scope > a.title[href]');
+      const id = link && animeId(link.getAttribute('href'));
+      let btn = card.querySelector(':scope > .' + CARD_BTN);
+      if (!id) {
+        btn?.remove();
+        continue;
+      }
+      if (!btn) {
+        btn = makeLink(CARD_BTN);
+        btn.textContent = 'AJ';
+        card.appendChild(btn);
+      }
+      setLink(btn, id, link.textContent.trim());
+    }
+  }
+
   // Страница тайтла /anime/<id>/…: под «Add to List» и сердечком
   // (.header .cover-wrap-inner .actions — грид 165px 35px) отдельной строкой.
   function syncPage() {
@@ -197,6 +241,7 @@
   function sync() {
     syncList();
     syncCards();
+    syncSearch();
     syncPage();
   }
 
